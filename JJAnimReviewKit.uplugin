@@ -6,7 +6,7 @@
     "Description": "Read-only animation review bundles for Unreal Engine 5.8.",
     "Category": "Animation",
     "CanContainContent": false,
-    "EnabledByDefault": true,
+    "EnabledByDefault": false,
     "SupportedTargetPlatforms": ["Win64"],
     "Modules": [
         {
