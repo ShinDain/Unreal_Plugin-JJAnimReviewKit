@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JJAnimReviewTypes.h"
+#include "JJAnimReviewTargetTypes.h"
 #include "JsonObjectConverter.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -54,5 +55,5 @@ namespace JJAnimReviewModel
     void SelectTake(FJJReviewBundle& NewBundle, const FJJReviewBundle* Latest, const FString& UtcNow);
     TArray<int32> SelectPrunableTakes(const TArray<FJJReviewBundle>& Takes, int32 KeepCount = 10);
     bool SetAnnotationState(TArray<FJJReviewBundle>& Takes, const FString& AnnotationId, const FString& Status);
-    FString MakeMarkdown(const FJJReviewBundle& Bundle);
+    FString MakeMarkdown(const FJJReviewBundle& Bundle, const FString& TargetLine = FString());
 }

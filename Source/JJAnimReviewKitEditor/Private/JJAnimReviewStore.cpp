@@ -1,4 +1,5 @@
 #include "JJAnimReviewStore.h"
+#include "JJAnimReviewTargets.h"
 
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewNotes.h"
@@ -304,6 +305,75 @@ bool FJJAnimReviewStore::SaveClip(const FJJReviewClipInfo& Clip, FString& Error)
     return true;
 }
 
+bool FJJAnimReviewStore::ReadTargets(FJJReviewTargets& Targets, FString& Error, const FString& Take) const
+{
+    const FString Directory = Take.IsEmpty() ? AssetDirectory : GetTakeDirectory(Take);
+    if (!Take.IsEmpty() && !IsOwnedTake(Directory))
+    {
+        Error = TEXT("Invalid take directory");
+        return false;
+    }
+    const FString Path = Directory / TEXT("targets.json");
+    Targets = FJJReviewTargets();
+    Targets.Asset = CanonicalAsset;
+    if (!IFileManager::Get().FileExists(*Path) && !IFileManager::Get().DirectoryExists(*Path))
+    {
+        return true;
+    }
+    FString Json;
+    if (!FFileHelper::LoadFileToString(Json, *Path)
+        || !JJAnimReviewModel::FromJson(Json, Targets, Error)
+        || !JJAnimReviewTargets::ValidateTargets(Targets, CanonicalAsset, Error))
+    {
+        Error = TEXT("Cannot read targets.json: ") + Path + TEXT(" ") + Error;
+        return false;
+    }
+    return true;
+}
+
+bool FJJAnimReviewStore::SaveTargets(const FJJReviewTargets& Targets, FString& Error, const FString& Take) const
+{
+    using namespace JJAnimReviewStorePrivate;
+    if (!WriteLock || !JJAnimReviewTargets::ValidateTargets(Targets, CanonicalAsset, Error))
+    {
+        return false;
+    }
+    const FString Directory = Take.IsEmpty() ? AssetDirectory : GetTakeDirectory(Take);
+    if (!Take.IsEmpty() && !IsOwnedTake(Directory))
+    {
+        Error = TEXT("Invalid take directory");
+        return false;
+    }
+    const FString Path = Directory / TEXT("targets.json");
+    if (Take.IsEmpty())
+    {
+        FJJReviewTargets Existing;
+        if (!ReadTargets(Existing, Error))
+        {
+            return false;
+        }
+    }
+    else if (Targets.Boxes.IsEmpty())
+    {
+        if (IFileManager::Get().DirectoryExists(*Path)
+            || (IFileManager::Get().FileExists(*Path) && !IFileManager::Get().Delete(*Path, false, false, true)))
+        {
+            Error = TEXT("Cannot remove old target snapshot: ") + Path;
+            return false;
+        }
+        return true;
+    }
+    const FString Staged = Path + TEXT(".next");
+    FString Json;
+    if (!JJAnimReviewModel::ToJson(Targets, Json) || !SaveText(Staged, Json)
+        || !MoveFileExW(*Staged, *Path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        Error = TEXT("Cannot save targets.json: ") + Path;
+        return false;
+    }
+    return true;
+}
+
 bool FJJAnimReviewStore::ReadPose(const FJJReviewBundle& Bundle, FJJReviewPoseData& Pose, FString& Error) const
 {
     FString Json;
@@ -327,7 +397,7 @@ bool FJJAnimReviewStore::ReadPose(const FJJReviewBundle& Bundle, FJJReviewPoseDa
     return true;
 }
 
-bool FJJAnimReviewStore::Save(const FJJReviewBundle& Bundle, const FJJReviewPoseData& Pose, FString& Error)
+bool FJJAnimReviewStore::Save(const FJJReviewBundle& Bundle, const FJJReviewPoseData& Pose, FString& Error, const FString& TargetLine)
 {
     using namespace JJAnimReviewStorePrivate;
     const FString Directory = GetTakeDirectory(Bundle.Take);
@@ -360,7 +430,7 @@ bool FJJAnimReviewStore::Save(const FJJReviewBundle& Bundle, const FJJReviewPose
     }
     const FString Texts[] =
     {
-        PoseJson, JJAnimReviewModel::MakeMarkdown(Bundle), ReviewJson
+        PoseJson, JJAnimReviewModel::MakeMarkdown(Bundle, TargetLine), ReviewJson
     };
     const bool bExisting = IFileManager::Get().FileExists(*(Directory / TEXT("review.json")));
     if (!bExisting && !SaveText(Directory / TEXT(".uncommitted"), TEXT("new")))

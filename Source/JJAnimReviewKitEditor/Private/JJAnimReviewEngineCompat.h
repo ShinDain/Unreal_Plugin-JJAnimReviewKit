@@ -5,6 +5,7 @@
 #include "JJAnimReviewChecks.h"
 #include "JJAnimReviewCaptureSettings.h"
 #include "JJAnimReviewNotes.h"
+#include "JJAnimReviewTargets.h"
 #include "UObject/StrongObjectPtr.h"
 
 class UAnimSequence;
@@ -12,6 +13,7 @@ class UJJAnimReviewProfile;
 class IAnimationEditor;
 class USkeletalMesh;
 class UMaterial;
+class UMeshComponent;
 class USkinnedMeshComponent;
 class UDebugSkelMeshComponent;
 
@@ -54,11 +56,13 @@ namespace JJAnimReviewEngineCompat
         const FJJReviewCaptureSettings& Settings, const FString& Filename, FString& Reason);
     bool CaptureSheetWithNotes(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
         const FJJReviewCaptureSettings& Settings, const TArray<FJJReviewAnnotation>& Notes,
-        const FString& Filename, FString& Reason);
+        const FString& Filename, FString& Reason, const FJJReviewResolvedTargets* Targets = nullptr);
     bool LoadBoneGroups(UAnimSequence* Animation, TArray<FJJReviewBoneGroup>& User,
         TArray<FJJReviewBoneGroup>& Resolved, bool& bTemplateMatched, FString& Error);
     bool SaveBoneGroups(UAnimSequence* Animation, const TArray<FJJReviewBoneGroup>& User, FString& Error);
     void SkeletonBones(UAnimSequence* Animation, TArray<FName>& Names, TArray<int32>& Parents);
+    FJJReviewResolvedTargets ResolveTargets(UAnimSequence* Animation, const FJJReviewTargets& Targets, USkeletalMesh* OverrideMesh = nullptr);
+    UMeshComponent* CreateTargetWeapon(const FString& Path, UObject* Outer = nullptr);
     void RegisterPersona();
     void UnregisterPersona();
     void OpenAnnotations(TWeakPtr<IAnimationEditor> Editor);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JJAnimReviewTypes.h"
+#include "JJAnimReviewTargetTypes.h"
 #include "Serialization/Archive.h"
 
 // Request-owned file lock. Only this layer mutates bundle files.
@@ -14,8 +15,10 @@ public:
     bool ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Error);
     bool ReadClip(FJJReviewClipInfo& Clip, FString& Error) const;
     bool SaveClip(const FJJReviewClipInfo& Clip, FString& Error) const;
+    bool ReadTargets(FJJReviewTargets& Targets, FString& Error, const FString& Take = FString()) const;
+    bool SaveTargets(const FJJReviewTargets& Targets, FString& Error, const FString& Take = FString()) const;
     bool ReadPose(const FJJReviewBundle& Bundle, FJJReviewPoseData& Pose, FString& Error) const;
-    bool Save(const FJJReviewBundle& Bundle, const FJJReviewPoseData& Pose, FString& Error);
+    bool Save(const FJJReviewBundle& Bundle, const FJJReviewPoseData& Pose, FString& Error, const FString& TargetLine = FString());
     void Prune(const TArray<FJJReviewBundle>& Takes, TArray<FString>& Warnings);
     bool ImportImage(FJJReviewAnnotation& Annotation, const FString& Source, FString& Error);
     FString GetImagePath(const FString& Relative) const;

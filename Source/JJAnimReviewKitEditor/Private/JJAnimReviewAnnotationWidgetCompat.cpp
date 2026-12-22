@@ -3,6 +3,7 @@
 #include "JJAnimReviewComparison.h"
 #include "JJAnimReviewEditing.h"
 #include "JJAnimReviewService.h"
+#include "JJAnimReviewTargetPanel.h"
 #include "JJAnimReviewStore.h"
 #include "JJAnimReviewNotes.h"
 #include "DesktopPlatformModule.h"
@@ -78,6 +79,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                         SNew(SButton).Text(FText::FromString(TEXT("새로고침"))).ToolTipText(FText::FromString(TEXT("기본 출력 폴더의 최신 리뷰를 편집합니다. 추가는 현재 프레임·선택 본을 사용합니다."))).OnClicked_Lambda([this]()
                         {
                             Refresh();
+                            if (TargetPanel.IsValid())
+                            {
+                                TargetPanel->Reload(true);
+                            }
                             return FReply::Handled();
                         })
                     ]
@@ -251,6 +256,26 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 [
                     SAssignNew(Status, STextBlock).AutoWrapText(true)
                 ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SAssignNew(TargetPanel, SJJAnimReviewTargetPanel).Editor(Editor)
+                    .SelectedBones([this]()
+                    {
+                        return ExpandedSelection();
+                    })
+                    .SelectedRange([this]()
+                    {
+                        return bRangeFromSelection ? FIntPoint(-1, -1) : FIntPoint(StartFrame, FinishFrame);
+                    })
+                    .ForwardYaw([this]()
+                    {
+                        return bLoaded && !Bundle.bEstimatedProfile ? Bundle.ProfileSettings.ForwardYawOffset : FJJReviewCaptureSettings().ForwardYawOffset;
+                    })
+                    .Status([this](const FString& Message)
+                    {
+                        Status->SetText(FText::FromString(Message));
+                    })
+                ]
             ];
             if (const auto Scene = GetScene())
             {
@@ -269,10 +294,20 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 }
             }
             Refresh();
+            TargetPanel->Reload(false);
+        }
+
+        void CloseTargets()
+        {
+            if (TargetPanel.IsValid())
+            {
+                TargetPanel->Close();
+            }
         }
 
         virtual ~SAnnotations() override
         {
+            CloseTargets();
             RestoreWeight();
             StopDrawing();
             if (const auto Scene = BoundScene.Pin())
@@ -525,6 +560,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             StartFrame = INDEX_NONE;
             FinishFrame = INDEX_NONE;
             Refresh();
+            if (TargetPanel.IsValid())
+            {
+                TargetPanel->AnimationChanged();
+            }
         }
 
         void MeshChanged(USkeletalMesh*, USkeletalMesh*)
@@ -535,6 +574,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             StopDrawing();
             SelectedBones.Reset();
             Refresh();
+            if (TargetPanel.IsValid())
+            {
+                TargetPanel->MeshChanged();
+            }
         }
 
         TArray<FName> ExpandedSelection() const
@@ -1726,6 +1769,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         bool bPaintApplied = false;
         bool bFallbackWeight = false;
         bool bPaintBlockedPersona = false;
+        TSharedPtr<SJJAnimReviewTargetPanel> TargetPanel;
         TWeakPtr<IAnimationEditor> Editor;
         TWeakPtr<IPersonaPreviewScene> DrawingScene;
         TStrongObjectPtr<ULineBatchComponent> Lines;
@@ -1781,10 +1825,18 @@ void JJAnimReviewEngineCompat::OpenAnnotations(TWeakPtr<IAnimationEditor> Weak)
     {
         Manager->RegisterTabSpawner(TabId, FOnSpawnTab::CreateLambda([Weak](const FSpawnTabArgs&)
         {
+            TSharedRef<SAnnotations> Annotations = SNew(SAnnotations).Editor(Weak);
             TSharedRef<SDockTab> Tab = SNew(SDockTab).TabRole(ETabRole::PanelTab)
             [
-                SNew(SAnnotations).Editor(Weak)
+                Annotations
             ];
+            Tab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateLambda([WeakAnnotations = TWeakPtr<SAnnotations>(Annotations)](TSharedRef<SDockTab>)
+            {
+                if (const auto Widget = WeakAnnotations.Pin())
+                {
+                    Widget->CloseTargets();
+                }
+            }));
             Tabs.Add(Tab);
             return Tab;
         })).SetDisplayName(FText::FromString(TEXT("JJ 리뷰 주석")));

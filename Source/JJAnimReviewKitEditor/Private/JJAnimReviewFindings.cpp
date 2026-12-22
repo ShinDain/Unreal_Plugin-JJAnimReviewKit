@@ -1,4 +1,5 @@
 #include "JJAnimReviewFindings.h"
+#include "JJAnimReviewTargets.h"
 
 namespace JJAnimReviewFindingsPrivate
 {
@@ -67,6 +68,10 @@ TArray<FJJReviewFinding> JJAnimReviewFindings::Group(const TArray<FJJReviewCheck
                 }
                 Key.Axis = MoveTemp(Axis);
             }
+        }
+        if (JJAnimReviewTargets::IsTargetCheck(Check.Check) && Check.Message.StartsWith(TEXT("target=")))
+        {
+            Key.Axis = Check.Message.Mid(7);
         }
         FJJReviewFinding* Finding = Result.FindByPredicate([&](const FJJReviewFinding& Item)
         {

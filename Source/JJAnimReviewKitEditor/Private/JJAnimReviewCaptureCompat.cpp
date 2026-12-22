@@ -4,6 +4,7 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
 #include "Components/PoseableMeshComponent.h"
+#include "Components/MeshComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/LineBatchComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -29,7 +30,7 @@ bool JJAnimReviewEngineCompat::CaptureSheet(UAnimSequence* Animation, const FJJR
 
 bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
     const FJJReviewCaptureSettings& Settings, const TArray<FJJReviewAnnotation>& Notes,
-    const FString& Filename, FString& Reason)
+    const FString& Filename, FString& Reason, const FJJReviewResolvedTargets* Targets)
 {
     check(IsInGameThread());
     // A11: GUI-only public scene/capture/readback path. No recurring capture or asset writes.
@@ -132,9 +133,31 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
             }
         }
         const FVector Root = Nearest->ComponentTransforms[0].ToTransform().GetLocation();
+        FBox FrameBounds(ForceInit);
         for (const auto& Bone : Nearest->ComponentTransforms)
         {
-            AllBounds += Bone.ToTransform().GetLocation() - FVector(Root.X, Root.Y, 0);
+            FrameBounds += Bone.ToTransform().GetLocation() - FVector(Root.X, Root.Y, 0);
+        }
+        AllBounds += FrameBounds;
+        if (Targets)
+        {
+            for (const auto& Box : Targets->Boxes)
+            {
+                FTransform Anchor;
+                if (!JJAnimReviewTargets::AnchorTransform(Box, Pose, *Nearest, Anchor))
+                {
+                    continue;
+                }
+                FTransform Transform = JJAnimReviewTargets::BoxTransform(Box.Box, Anchor);
+                Transform.AddToTranslation(-FVector(Root.X, Root.Y, 0));
+                if (FrameBounds.ComputeSquaredDistanceToPoint(Transform.GetLocation()) <= FMath::Square(300.0))
+                {
+                    for (const FVector& Corner : JJAnimReviewTargets::Corners(Transform, JJAnimReviewTargets::Vector(Box.Box.SizeCm)))
+                    {
+                        AllBounds += Corner;
+                    }
+                }
+            }
         }
     }
     const FVector Center = AllBounds.GetCenter();
@@ -171,6 +194,47 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
             Mesh->SetBoneTransformByName(Pose.BoneNames[B], Transform, EBoneSpaces::ComponentSpace);
         }
         Mesh->RefreshBoneTransforms();
+        TStrongObjectPtr<ULineBatchComponent> TargetLines;
+        TArray<TStrongObjectPtr<UMeshComponent>> Weapons;
+        if (Targets && !Targets->Boxes.IsEmpty())
+        {
+            TargetLines.Reset(NewObject<ULineBatchComponent>());
+            TargetLines->SetComponentTickEnabled(false);
+            Scene.AddComponent(TargetLines.Get(), FTransform::Identity);
+            Capture->ShowOnlyComponent(TargetLines.Get());
+            TSet<FString> WeaponKeys;
+            for (const auto& Box : Targets->Boxes)
+            {
+                FTransform Anchor;
+                if (!JJAnimReviewTargets::AnchorTransform(Box, Pose, *Sample, Anchor))
+                {
+                    continue;
+                }
+                FTransform Transform = JJAnimReviewTargets::BoxTransform(Box.Box, Anchor);
+                const bool bFailed = JJAnimReviewTargets::BoxFailed(*Targets, Box, Pose, *Sample, Transform);
+                Transform.AddToTranslation(-FVector(Root.X, Root.Y, 0));
+                const FVector Half = JJAnimReviewTargets::Vector(Box.Box.SizeCm) * 0.5;
+                TargetLines->DrawBox(FBox(-Half, Half), Transform.ToMatrixNoScale(),
+                    bFailed ? FLinearColor::Red : FLinearColor(0.2f, 0.75f, 1.0f), 0);
+                const FString Key = Box.Box.Anchor.Socket.ToString() + TEXT("|") + Box.Box.Anchor.WeaponMesh;
+                if (Box.Box.Anchor.Kind == TEXT("weapon") && !WeaponKeys.Contains(Key))
+                {
+                    WeaponKeys.Add(Key);
+                    const int32 Bone = Pose.BoneNames.IndexOfByKey(Box.Bone);
+                    if (Sample->ComponentTransforms.IsValidIndex(Bone))
+                    {
+                        if (UMeshComponent* Weapon = CreateTargetWeapon(Box.Box.Anchor.WeaponMesh))
+                        {
+                            FTransform WeaponTransform = Box.WeaponLocal * Sample->ComponentTransforms[Bone].ToTransform();
+                            WeaponTransform.AddToTranslation(-FVector(Root.X, Root.Y, 0));
+                            Weapons.Emplace(Weapon);
+                            Scene.AddComponent(Weapon, WeaponTransform);
+                            Capture->ShowOnlyComponent(Weapon);
+                        }
+                    }
+                }
+            }
+        }
         Scene.GetWorld()->SendAllEndOfFrameUpdates();
         FlushRenderingCommands();
         for (int32 Row = 0; Row < Settings.YawDegrees.Num(); ++Row)
@@ -280,6 +344,16 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
                     Pixels[(Row * Layout.Cell + Y) * Layout.Size.X + Column * Layout.Cell + X] = Color;
                 }
             }
+        }
+        if (TargetLines.IsValid())
+        {
+            Scene.RemoveComponent(TargetLines.Get());
+            TargetLines->DestroyComponent();
+        }
+        for (auto& Weapon : Weapons)
+        {
+            Scene.RemoveComponent(Weapon.Get());
+            Weapon->DestroyComponent();
         }
     }
     Capture->TextureTarget = nullptr;

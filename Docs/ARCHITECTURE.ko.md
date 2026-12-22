@@ -1,12 +1,12 @@
 # JJAnimReviewKit 구현과 구조
 
-UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-22 R8 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
+UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-22 R9a 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R8의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R9a의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
-모듈은 `JJAnimReviewKitEditor` 하나다. Public 의존은 Core·CoreUObject·Engine, Private 의존은 AnimationBlueprintLibrary·Json·JsonUtilities·UnrealEd·AnimationEditor·Persona·Slate·SlateCore·RenderCore·RHI·Projects·DesktopPlatform이다. Ter 모듈에 의존하지 않는다.
+모듈은 `JJAnimReviewKitEditor` 하나다. Public 의존은 Core·CoreUObject·Engine, Private 의존은 AnimationBlueprintLibrary·Json·JsonUtilities·UnrealEd·AnimationEditor·Persona·Slate·SlateCore·RenderCore·RHI·Projects·DesktopPlatform·AnimGraph·AnimationEditMode·InputCore·PropertyEditor·EditorFramework·InteractiveToolsFramework이다. Ter 모듈에 의존하지 않는다.
 
 ```mermaid
 flowchart TD
@@ -45,6 +45,9 @@ flowchart TD
 | `Private/JJAnimReviewEditing.*` | 주석 변경·로컬 포즈 지시 후보 계산과 필터 후 설명문 생성 |
 | `Private/JJAnimReviewStore.*` | 출력 경계·잠금·transaction·복구·보존 |
 | `Private/JJAnimReviewSheet.*` | 렌더 없는 프레임 선택·레이아웃 계산 |
+| `Public/JJAnimReviewTargetTypes.h` | 에셋 배치·조건 DTO, 별도 JSON v1 |
+| `Private/JJAnimReviewTargets.*` | 대상 검증, 거리, 검사 구간, Markdown 대상 줄 |
+| `Private/JJAnimReviewTarget*Compat.cpp` | 공개 소켓/무기 기준 해석, Persona 모드와 세션 패널 |
 | `Private/*Compat.cpp` | 에셋 샘플·Persona·주석 위젯·렌더 등 엔진 API 연결 |
 
 ## 상태 소유와 실행 계약
@@ -52,6 +55,12 @@ flowchart TD
 Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한다. 서비스 요청이 파일 저장소 잠금의 수명을 가진다. AnimSequence와 프로필은 입력이며 수정·저장하지 않는다. 렌더용 preview scene과 컴포넌트는 캡처 경로가, 주석 탭의 표시 자원은 탭이 관리한다.
 
 테이크 영속 상태는 `review.json`이 소유한다. `review.md`는 파생 요약이고 `pose.json`은 전체 포즈다. `clip.json`은 에셋별 원본·Loop·SkipChecks를 Store가 소유하고 각 리뷰에 Clip 사본을 기록한다. 스켈레톤 설정 파일은 읽기 전용이며 EngineCompat가 경로를 정하고 Model이 기본값 병합·검증을 한다. 서비스 실행에는 상시 Tick이 없지만 GUI 주석·고스트 표시 중에는 preview scene PostTick callback을 사용한다. 탭 종료·표시 정리 시 연결을 해제한다.
+
+## 상호작용 대상
+
+에셋별 `targets.json`을 Store가 잠금 아래 읽고 검증한다. 엔진 어댑터가 본 이름과 로컬 변환으로 기준을 해석한 뒤 순수 Targets가 현재 포즈 및 직전 포즈의 검사 결과를 계산한다. 원본 포즈에는 이 두 검사를 적용하지 않는다. Findings는 메시지의 target 식별자로 개별 조건을 묶는다. Store는 리뷰 저장 후 take의 사본을 교체하며 주석 수정의 Markdown은 해당 사본을 읽는다.
+
+주석 탭의 TargetPanel이 애니메이션별 transient RF_Transactional 상태 객체를 강하게 소유한다. 배치 모드는 Persona scene으로 열린 패널을 찾아 선택과 변형을 전달한다. 드래그는 재생을 멈추고 트랜잭션 안에서 상태를 수정하며 종료 후 저장을 예약한다. Undo/Redo 및 드래그 취소 뒤 다음 틱의 실제 값이 마지막 디스크 값과 다를 때만 저장된다. 디스크가 외부에서 바뀌면 새로고침을 안내한다. 패널은 대상이 있을 때만 표시 콜백을 연결하고, 탭 종료·에셋 변경에서 원래 상태를 정리한다.
 
 ## 리뷰 생성 흐름
 

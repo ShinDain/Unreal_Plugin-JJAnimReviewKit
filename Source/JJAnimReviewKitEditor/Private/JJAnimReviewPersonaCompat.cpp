@@ -1,6 +1,8 @@
 #include "JJAnimReviewEngineCompat.h"
 
 #include "JJAnimReviewService.h"
+#include "JJAnimReviewTargetMode.h"
+#include "EditorModeRegistry.h"
 #include "IAnimationEditorModule.h"
 #include "IPersonaToolkit.h"
 #include "IPersonaPreviewScene.h"
@@ -40,6 +42,7 @@ void JJAnimReviewEngineCompat::RegisterPersona()
     {
         return;
     }
+    FEditorModeRegistry::Get().RegisterMode<FJJReviewTargetMode>(FJJReviewTargetMode::ID, FText::FromString(TEXT("JJ Review Targets")), FSlateIcon(), false);
     auto& Module = FModuleManager::LoadModuleChecked<IAnimationEditorModule>(TEXT("AnimationEditor"));
     auto Delegate = IAnimationEditorModule::FAnimationEditorToolbarExtender::CreateLambda(
         [](const TSharedRef<FUICommandList>, TSharedRef<IAnimationEditor> Editor)
@@ -69,6 +72,10 @@ void JJAnimReviewEngineCompat::RegisterPersona()
 void JJAnimReviewEngineCompat::UnregisterPersona()
 {
     CloseAnnotationTabs();
+    if (!IsRunningCommandlet())
+    {
+        FEditorModeRegistry::Get().UnregisterMode(FJJReviewTargetMode::ID);
+    }
     if (auto* Module = FModuleManager::GetModulePtr<IAnimationEditorModule>(TEXT("AnimationEditor")))
     {
         Module->GetAllAnimationEditorToolbarExtenders().RemoveAll([](const auto& Delegate)

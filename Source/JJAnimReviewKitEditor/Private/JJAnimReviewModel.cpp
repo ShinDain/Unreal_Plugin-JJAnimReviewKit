@@ -1,4 +1,5 @@
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewTargets.h"
 #include "JJAnimReviewNotes.h"
 #include "JJAnimReviewFindings.h"
 
@@ -176,7 +177,14 @@ namespace JJAnimReviewModelPrivate
                 ? FString::Printf(TEXT("%.1f"), Finding.SourceMeasured) : TEXT("없음");
             const FString Previous = Finding.PreviousMeasured >= 0
                 ? FString::Printf(TEXT("%.1f"), Finding.PreviousMeasured) : TEXT("없음");
-            Line += FString::Printf(TEXT(" (원본 %s, 직전 %s)"), *Source, *Previous);
+            if (JJAnimReviewTargets::IsTargetCheck(Finding.Check))
+            {
+                Line += FString::Printf(TEXT(" (직전 %s)"), *Previous);
+            }
+            else
+            {
+                Line += FString::Printf(TEXT(" (원본 %s, 직전 %s)"), *Source, *Previous);
+            }
         }
         if (!Finding.State.IsEmpty())
         {
@@ -233,7 +241,8 @@ bool JJAnimReviewModel::ValidateJsonShape(const TSharedPtr<FJsonObject>& Object,
 bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error)
 {
     const bool bBundle = Type == FJJReviewBundle::StaticStruct();
-    const int32 ExpectedVersion = bBundle ? 3 : (Type == FJJReviewClipInfo::StaticStruct() ? 1 : 2);
+    const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct() || Type == FJJReviewTargets::StaticStruct();
+    const int32 ExpectedVersion = bBundle ? 3 : (bIndependent ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
     {
@@ -404,7 +413,8 @@ bool JJAnimReviewModel::ValidateClip(const FJJReviewClipInfo& Clip, const FStrin
     const FJJReviewProfileSettings Defaults;
     for (const FJJReviewSkippedCheck& Skip : Clip.SkipChecks)
     {
-        if (!Defaults.Checks.Contains(FName(*Skip.Check)) || Skip.Reason.TrimStartAndEnd().IsEmpty())
+        if ((!Defaults.Checks.Contains(FName(*Skip.Check)) && !JJAnimReviewTargets::IsTargetCheck(Skip.Check))
+            || Skip.Reason.TrimStartAndEnd().IsEmpty())
         {
             Error = TEXT("Unknown check or missing skip reason: ") + Skip.Check;
             return false;
@@ -680,7 +690,7 @@ bool JJAnimReviewModel::SetAnnotationState(TArray<FJJReviewBundle>& Takes, const
     return bFound;
 }
 
-FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle)
+FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FString& TargetLine)
 {
     using namespace JJAnimReviewModelPrivate;
     constexpr int32 ByteBudget = 6000;
@@ -757,6 +767,10 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle)
     }
     Add(FString::Printf(TEXT("설정: %s / 원본: %s / Loop: %s"),
         *Profile, *SourceSummary, *Bundle.Clip.Loop));
+    if (!TargetLine.IsEmpty())
+    {
+        Add(OneLine(TargetLine, MAX_int32));
+    }
     for (const FJJReviewSkippedCheck& Skip : Bundle.Clip.SkipChecks)
     {
         Add(TEXT("- 끈 검사: ") + Skip.Check + TEXT(": ") + OneLine(Skip.Reason, MAX_int32));

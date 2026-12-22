@@ -382,7 +382,7 @@ bool FJJAnimReviewSchema2Test::RunTest(const FString& Parameters)
         TestTrue(TEXT("Image path survives"), Note.Images == TArray<FString>{ TEXT("notes/g/ref.png") });
     }
     TestFalse(TEXT("Schema 1 is rejected"),
-        JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"schemaVersion\": 2"), TEXT("\"schemaVersion\": 1")), Loaded, Error));
+        JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"schemaVersion\": 3"), TEXT("\"schemaVersion\": 1")), Loaded, Error));
 
     const FString Markdown = JJAnimReviewModel::MakeMarkdown(Bundle);
     TestTrue(TEXT("Markdown has the group legend"), Markdown.Contains(TEXT("왼팔 = upperarm_l, lowerarm_l, hand_l")));

@@ -13,7 +13,7 @@ public class JJAnimReviewKitEditor : ModuleRules
         {
             "AnimationBlueprintLibrary", "Json", "JsonUtilities", "UnrealEd",
             "AnimationEditor", "Persona", "Slate", "SlateCore", "RenderCore", "RHI",
-            "Projects", "DesktopPlatform", "AnimGraph"
+            "Projects", "DesktopPlatform", "AnimGraph", "AnimationEditMode", "InputCore", "PropertyEditor", "EditorFramework", "InteractiveToolsFramework"
         });
     }
 }
