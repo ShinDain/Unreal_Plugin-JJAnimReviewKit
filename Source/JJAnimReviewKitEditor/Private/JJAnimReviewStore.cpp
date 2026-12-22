@@ -353,7 +353,7 @@ bool FJJAnimReviewStore::SaveTargets(const FJJReviewTargets& Targets, FString& E
             return false;
         }
     }
-    else if (Targets.Boxes.IsEmpty())
+    else if (Targets.Boxes.IsEmpty() && Targets.Partners.IsEmpty())
     {
         if (IFileManager::Get().DirectoryExists(*Path)
             || (IFileManager::Get().FileExists(*Path) && !IFileManager::Get().Delete(*Path, false, false, true)))

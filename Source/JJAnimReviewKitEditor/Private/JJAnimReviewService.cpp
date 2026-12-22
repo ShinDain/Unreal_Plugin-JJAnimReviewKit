@@ -412,6 +412,26 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         Context.bLooping = false;
     }
+    for (const auto& Partner : Targets.Partners)
+    {
+        if (Partner.Align == TEXT("attach_me"))
+        {
+            for (const FString& Check : {FString(TEXT("foot_sliding")), FString(TEXT("penetration"))})
+            {
+                if (!Context.SkipChecks.ContainsByPredicate([&](const FJJReviewSkippedCheck& Skip)
+                {
+                    return Skip.Check == Check;
+                }))
+                {
+                    FJJReviewSkippedCheck& Skip = Context.SkipChecks.AddDefaulted_GetRef();
+                    Skip.Check = Check;
+                    Skip.Reason = TEXT("자동: ") + Partner.Name + TEXT("에 붙어 발밑에 바닥이 없음");
+                }
+            }
+            Bundle.Clip.SkipChecks = Context.SkipChecks;
+            break;
+        }
+    }
     const FJJReviewResolvedTargets Resolved = JJAnimReviewEngineCompat::ResolveTargets(Animation, Targets);
     const FString TargetLine = JJAnimReviewTargets::TargetLine(Targets);
     Bundle.Checks = JJAnimReviewChecks::Evaluate(Pose, Bundle.ProfileSettings, Context);

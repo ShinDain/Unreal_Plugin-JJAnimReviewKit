@@ -2,6 +2,7 @@
 #include "JJAnimReviewComparison.h"
 
 #include "Animation/AnimSequence.h"
+#include "Animation/Skeleton.h"
 #include "Animation/AnimSequenceHelpers.h"
 #include "Animation/DebugSkelMeshComponent.h"
 #include "AnimPreviewInstance.h"
@@ -43,27 +44,38 @@ bool JJAnimReviewEngineCompat::GhostRootLock(UDebugSkelMeshComponent* Mesh,
     {
         return false;
     }
-    const int32 Root = Pose.ParentIndices.IndexOfByKey(INDEX_NONE);
-    const USkeletalMesh* PreviewMesh = Mesh->GetSkeletalMeshAsset();
-    if (Root == INDEX_NONE || Pose.Samples.IsEmpty() || !PreviewMesh)
+    return Mesh->GetSkeletalMeshAsset() && JJAnimReviewTargets::RootLock(
+        RootPolicy(Animation, Mesh->GetSkeletalMeshAsset()), Pose, Time, RawRoot, LockedRoot);
+}
+
+FJJReviewRootPolicy JJAnimReviewEngineCompat::RootPolicy(const UAnimSequence* Animation, const USkeletalMesh* Mesh)
+{
+    FJJReviewRootPolicy Policy;
+    if (!Animation || (!Animation->bEnableRootMotion && !Animation->bForceRootLock))
     {
-        return false;
+        return Policy;
     }
-    // A31/A32: settings belong to the current asset; first-frame data belongs to this ghost take.
-    RawRoot = JJAnimReviewComparison::AtTime(Pose, Root, Time);
     switch (Animation->RootMotionRootLock)
     {
     case ERootMotionRootLock::AnimFirstFrame:
-        LockedRoot = JJAnimReviewComparison::AtTime(Pose, Root, 0.0);
+        Policy.Mode = EJJReviewRootLock::FirstFrame;
         break;
     case ERootMotionRootLock::Zero:
-        LockedRoot = FTransform::Identity;
+        Policy.Mode = EJJReviewRootLock::Zero;
         break;
     default:
-        LockedRoot = PreviewMesh->GetRefSkeleton().GetRefBonePose()[0];
+        Policy.Mode = EJJReviewRootLock::RefPose;
+        if (Mesh && !Mesh->GetRefSkeleton().GetRefBonePose().IsEmpty())
+        {
+            Policy.RefRoot = Mesh->GetRefSkeleton().GetRefBonePose()[0];
+        }
+        else if (Animation->GetSkeleton() && !Animation->GetSkeleton()->GetReferenceSkeleton().GetRefBonePose().IsEmpty())
+        {
+            Policy.RefRoot = Animation->GetSkeleton()->GetReferenceSkeleton().GetRefBonePose()[0];
+        }
         break;
     }
-    return true;
+    return Policy;
 }
 
 TSet<FName> JJAnimReviewEngineCompat::ModifiedPreviewBones(UDebugSkelMeshComponent* Mesh)

@@ -16,6 +16,7 @@ class ULineBatchComponent;
 class UMeshComponent;
 class UTextRenderComponent;
 class UAnimSingleNodeInstance;
+class UPoseableMeshComponent;
 class SVerticalBox;
 class SScrollBox;
 class FScopedTransaction;
@@ -59,6 +60,11 @@ public:
     void Select(int32 Index);
     bool GetWorldBox(int32 Index, FTransform& Transform, FVector& Size) const;
     int32 BoxCount() const;
+    int32 PartnerCount() const;
+    bool HasPartnerSelection() const;
+    void SelectPartner(int32 Index);
+    bool GetWorldPartner(int32 Index, FTransform& Transform) const;
+    bool GetSelectedTransform(FTransform& Transform) const;
     bool StartDrag(bool bLegacy);
     bool EndDrag();
     bool Drag(const FVector& Translation, const FRotator& Rotation, const FVector& Scale);
@@ -95,6 +101,35 @@ private:
     void AddRule(const FString& Kind);
     void EditRule(int32 Index, const TFunction<void(FJJReviewBoxRule&)>& Operation);
     TArray<FString> SocketNames(const FString& WeaponPath) const;
+
+    bool LiveFrame(const FJJReviewResolvedTargets& Targets, FJJReviewPoseData& Pose,
+        FJJReviewSceneFrame& Frame, FTransform& Basis) const;
+    bool ResolveAnchorWorld(const FJJReviewResolvedTargets& Targets, int32 Index, FTransform& Transform) const;
+    bool SolvePartnerWorld(FJJReviewTargets& Draft, int32 Index, const FTransform& World);
+    void PreserveScenePlacement(FJJReviewTargets& Draft, const FString& EditedPartner);
+    void ChangePartner(const TFunction<void(FJJReviewPartner&)>& Operation, bool bPreserveWorld);
+    void AddPartner(bool bDuplicate);
+    void RemovePartner();
+    void AddDistanceRules();
+    void EditDistanceRule(int32 Index, const TFunction<void(FJJReviewDistanceRule&)>& Operation);
+    TArray<FString> PartnerSockets(const FJJReviewResolvedPartner& Partner) const;
+    TArray<FString> PartnerBones(int32 Index) const;
+    void BuildPartnerRows();
+    void BuildPartnerAnchorRows(const TSharedRef<SVerticalBox>& Details, const FJJReviewAnchor& Anchor);
+    void ResolvePartnerDisplays();
+    void ResetPartnerDisplays();
+    void DrawPartners(const FJJReviewPoseData& Pose, const FJJReviewSceneFrame& Frame, const FTransform& Basis, bool bValid);
+    int32 SelectedPartner = INDEX_NONE;
+    FJJReviewPartnerCache PartnerCache;
+    struct FPartnerDisplay
+    {
+        TStrongObjectPtr<UPoseableMeshComponent> Component;
+        TStrongObjectPtr<UTextRenderComponent> Label;
+        TArray<int32> Mapping;
+        TArray<int32> Parents;
+        TArray<FTransform> ComponentPose;
+    };
+    TArray<FPartnerDisplay> PartnerDisplays;
 
     TWeakPtr<IAnimationEditor> Editor;
     TWeakPtr<IPersonaPreviewScene> BoundScene;

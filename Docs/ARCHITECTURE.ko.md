@@ -1,8 +1,8 @@
 # JJAnimReviewKit 구현과 구조
 
-UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-22 R9a 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
+UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-22 R9b 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R9a의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R9b의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
@@ -58,9 +58,11 @@ Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한
 
 ## 상호작용 대상
 
-에셋별 `targets.json`을 Store가 잠금 아래 읽고 검증한다. 엔진 어댑터가 본 이름과 로컬 변환으로 기준을 해석한 뒤 순수 Targets가 현재 포즈 및 직전 포즈의 검사 결과를 계산한다. 원본 포즈에는 이 두 검사를 적용하지 않는다. Findings는 메시지의 target 식별자로 개별 조건을 묶는다. Store는 리뷰 저장 후 take의 사본을 교체하며 주석 수정의 Markdown은 해당 사본을 읽는다.
+에셋별 `targets.json`을 Store가 잠금 아래 읽고 검증한다. 엔진 어댑터가 본 이름과 로컬 변환으로 기준을 해석한 뒤 순수 Targets가 현재 포즈 및 직전 포즈의 검사 결과를 계산한다. 원본 포즈에는 세 대상 검사(box_contact, box_inside, partner_distance)를 적용하지 않는다. Findings는 메시지의 target 식별자로 개별 조건을 묶는다. Store는 리뷰 저장 후 take의 사본을 교체하며 주석 수정의 Markdown은 해당 사본을 읽는다.
 
 주석 탭의 TargetPanel이 애니메이션별 transient RF_Transactional 상태 객체를 강하게 소유한다. 배치 모드는 Persona scene으로 열린 패널을 찾아 선택과 변형을 전달한다. 드래그는 재생을 멈추고 트랜잭션 안에서 상태를 수정하며 종료 후 저장을 예약한다. Undo/Redo 및 드래그 취소 뒤 다음 틱의 실제 값이 마지막 디스크 값과 다를 때만 저장된다. 디스크가 외부에서 바뀌면 새로고침을 안내한다. 패널은 대상이 있을 때만 표시 콜백을 연결하고, 탭 종료·에셋 변경에서 원래 상태를 정리한다.
+
+targets.json v2는 Partners와 DistanceRules, 육면체의 partner 기준을 가진다. Model은 v1을 읽을 때 추가 필드만 빈 값으로 보완하며 저장은 v2다. TargetCompat는 메시·소켓을 해석하고 상대 포즈를 원본 키 시각에서 샘플한다. 패널 캐시는 애니메이션·메시별 샘플을 탭 진입/애니메이션 변경/새로고침까지 유지한다. 순수 PartnerScene은 장면 컴포넌트와 포즈를 결정한다. 검사·뷰포트·시트는 이 계산을 사용한다. 뷰포트는 살아 있는 내 본과 장면-월드 변환을 사용하며 시트는 장면 루트 XY를 뺀다. 상대 PoseableMesh는 탭 또는 시트 열이 소유하고 고스트의 본 매핑과 로컬 포즈 적용 경로를 재사용한다. `attach_me`의 자동 발 검사 제외는 Context와 Bundle.Clip에만 추가한다.
 
 ## 리뷰 생성 흐름
 

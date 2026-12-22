@@ -16,6 +16,7 @@ class UMaterial;
 class UMeshComponent;
 class USkinnedMeshComponent;
 class UDebugSkelMeshComponent;
+class UPoseableMeshComponent;
 
 // A27: owned by the editor module; no material exists until the first ghost request.
 struct FJJReviewGhostMaterialState
@@ -50,7 +51,7 @@ namespace JJAnimReviewEngineCompat
     bool IsLooping(UAnimSequence* Animation);
     bool GetSourceTimes(UAnimSequence* Animation, TArray<double>& Times, FString& Error);
     bool Sample(UAnimSequence* Animation, const TArray<double>& Times,
-        FJJReviewPoseData& Output, FString& Error);
+        FJJReviewPoseData& Output, FString& Error, USkeletalMesh* OptionalMesh = nullptr);
     FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile);
     bool CaptureSheet(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
         const FJJReviewCaptureSettings& Settings, const FString& Filename, FString& Reason);
@@ -61,7 +62,12 @@ namespace JJAnimReviewEngineCompat
         TArray<FJJReviewBoneGroup>& Resolved, bool& bTemplateMatched, FString& Error);
     bool SaveBoneGroups(UAnimSequence* Animation, const TArray<FJJReviewBoneGroup>& User, FString& Error);
     void SkeletonBones(UAnimSequence* Animation, TArray<FName>& Names, TArray<int32>& Parents);
-    FJJReviewResolvedTargets ResolveTargets(UAnimSequence* Animation, const FJJReviewTargets& Targets, USkeletalMesh* OverrideMesh = nullptr);
+    FJJReviewResolvedTargets ResolveTargets(UAnimSequence* Animation, const FJJReviewTargets& Targets, USkeletalMesh* OverrideMesh = nullptr, FJJReviewPartnerCache* Cache = nullptr);
+    FJJReviewRootPolicy RootPolicy(const UAnimSequence* Animation, const USkeletalMesh* Mesh);
+    bool PoseMapping(const USkeletalMesh* Mesh, const TArray<FName>& Names, TArray<int32>& Mapping, TArray<int32>& Parents);
+    bool ApplyLocalPose(UPoseableMeshComponent* Mesh, const TArray<int32>& Parents, const TArray<FTransform>& ComponentPose);
+    bool ApplyPartnerPose(UPoseableMeshComponent* Mesh, const FJJReviewPartnerPose& Data, const FJJReviewPartnerFrame& Frame);
+    UPoseableMeshComponent* CreatePartnerMesh(const FString& Path, UObject* Outer = nullptr);
     UMeshComponent* CreateTargetWeapon(const FString& Path, UObject* Outer = nullptr);
     void RegisterPersona();
     void UnregisterPersona();

@@ -1421,16 +1421,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     UpdateGhostStatus();
                     return false;
                 }
-                const FReferenceSkeleton& Skeleton = PreviewAsset->GetRefSkeleton();
-                TArray<FName> MeshBones;
-                GhostParents.Reset();
-                for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
-                {
-                    MeshBones.Add(Skeleton.GetBoneName(Bone));
-                    GhostParents.Add(Skeleton.GetParentIndex(Bone));
-                }
-                GhostBoneSamples = JJAnimReviewNotes::MapGhostBones(MeshBones, GhostPose.BoneNames);
-                if (GhostBoneSamples.Num() != MeshBones.Num())
+                if (!JJAnimReviewEngineCompat::PoseMapping(PreviewAsset, GhostPose.BoneNames, GhostBoneSamples, GhostParents))
                 {
                     GhostMessage = TEXT("선 고스트 사용: 이전 take에 현재 메시의 본이 없습니다.");
                     bGhostMeshFailed = true;
@@ -1486,7 +1477,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 GhostComponentPose[Bone] = bLockRoot
                     ? JJAnimReviewNotes::RebaseRoot(PoseTransform, RawRoot, LockedRoot) : PoseTransform;
             }
-            if (!JJAnimReviewNotes::ComponentToLocalPose(GhostParents, GhostComponentPose, GhostMesh->BoneSpaceTransforms))
+            if (!JJAnimReviewEngineCompat::ApplyLocalPose(GhostMesh.Get(), GhostParents, GhostComponentPose))
             {
                 ReleaseGhost();
                 GhostMessage = TEXT("선 고스트 사용: 고스트 등록 또는 본 변환 배열 불일치.");
@@ -1494,7 +1485,6 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 UpdateGhostStatus();
                 return false;
             }
-            GhostMesh->RefreshBoneTransforms();
             GhostMesh->SetVisibility(true);
             UpdateGhostStatus();
             return true;

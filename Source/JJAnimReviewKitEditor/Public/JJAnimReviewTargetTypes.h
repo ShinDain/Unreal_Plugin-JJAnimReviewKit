@@ -19,6 +19,9 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnchor
 
     UPROPERTY()
     FName WeaponSocket;
+
+    UPROPERTY()
+    FString Partner;
 };
 
 USTRUCT()
@@ -73,12 +76,75 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBoxRule
 };
 
 USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewPartner
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Name;
+
+    UPROPERTY()
+    FString Mesh;
+
+    UPROPERTY()
+    FString Animation;
+
+    UPROPERTY()
+    double StartOffsetSeconds = 0;
+
+    UPROPERTY()
+    FString Align = TEXT("offset");
+
+    UPROPERTY()
+    FName Socket;
+
+    UPROPERTY()
+    FJJReviewVector LocationCm;
+
+    UPROPERTY()
+    FJJReviewVector RotationDegrees;
+
+    UPROPERTY()
+    bool bPositionOnly = false;
+
+    UPROPERTY()
+    FJJReviewVector MeshLocationCm;
+
+    UPROPERTY()
+    FJJReviewVector MeshRotationDegrees;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewDistanceRule
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Partner;
+
+    UPROPERTY()
+    FName MyBone;
+
+    UPROPERTY()
+    FName PartnerBone;
+
+    UPROPERTY()
+    int32 StartFrame = -1;
+
+    UPROPERTY()
+    int32 EndFrame = -1;
+
+    UPROPERTY()
+    double MaxCm = 5;
+};
+
+USTRUCT()
 struct JJANIMREVIEWKITEDITOR_API FJJReviewTargets
 {
     GENERATED_BODY()
 
     UPROPERTY()
-    int32 SchemaVersion = 1;
+    int32 SchemaVersion = 2;
 
     UPROPERTY()
     FString Asset;
@@ -88,4 +154,10 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewTargets
 
     UPROPERTY()
     TArray<FJJReviewBoxRule> Rules;
+
+    UPROPERTY()
+    TArray<FJJReviewPartner> Partners;
+
+    UPROPERTY()
+    TArray<FJJReviewDistanceRule> DistanceRules;
 };

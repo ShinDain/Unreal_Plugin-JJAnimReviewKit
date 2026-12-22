@@ -241,7 +241,8 @@ bool JJAnimReviewModel::ValidateJsonShape(const TSharedPtr<FJsonObject>& Object,
 bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error)
 {
     const bool bBundle = Type == FJJReviewBundle::StaticStruct();
-    const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct() || Type == FJJReviewTargets::StaticStruct();
+    const bool bTargets = Type == FJJReviewTargets::StaticStruct();
+    const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct();
     const int32 ExpectedVersion = bBundle ? 3 : (bIndependent ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
@@ -251,6 +252,31 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     }
     if (Version->AsNumber() == ExpectedVersion)
     {
+        return true;
+    }
+    if (bTargets && Version->AsNumber() == 1)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Boxes = nullptr;
+        if (Object->HasField(TEXT("partners")) || Object->HasField(TEXT("distanceRules"))
+            || !Object->TryGetArrayField(TEXT("boxes"), Boxes))
+        {
+            Error = TEXT("Invalid v1 targets fields");
+            return false;
+        }
+        for (const auto& Box : *Boxes)
+        {
+            const TSharedPtr<FJsonObject>* Anchor = nullptr;
+            if (Box->Type != EJson::Object || !Box->AsObject()->TryGetObjectField(TEXT("anchor"), Anchor)
+                || (*Anchor)->HasField(TEXT("partner")))
+            {
+                Error = TEXT("Invalid v1 target anchor");
+                return false;
+            }
+            (*Anchor)->SetStringField(TEXT("partner"), TEXT(""));
+        }
+        Object->SetArrayField(TEXT("partners"), TArray<TSharedPtr<FJsonValue>>());
+        Object->SetArrayField(TEXT("distanceRules"), TArray<TSharedPtr<FJsonValue>>());
+        Object->SetNumberField(TEXT("schemaVersion"), 2);
         return true;
     }
     if (!bBundle || Version->AsNumber() != 2)

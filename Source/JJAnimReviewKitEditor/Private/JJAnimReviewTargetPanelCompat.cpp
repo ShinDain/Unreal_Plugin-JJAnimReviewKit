@@ -15,6 +15,7 @@
 #include "Engine/StaticMeshSocket.h"
 #include "Components/LineBatchComponent.h"
 #include "Components/MeshComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Editor.h"
 #include "EditorModeManager.h"
@@ -234,6 +235,8 @@ void SJJAnimReviewTargetPanel::Reload(bool bExplicit)
     ResetDrawing();
     State.Reset(NewObject<UJJReviewTargetState>(GetTransientPackage(), NAME_None, RF_Transient | RF_Transactional));
     CachedPose = FJJReviewPoseData();
+    PartnerCache.Reset();
+    SelectedPartner = INDEX_NONE;
     Saved = FJJReviewTargets();
     Selected = INDEX_NONE;
     PendingAnchorWorld.Reset();
@@ -254,6 +257,10 @@ void SJJAnimReviewTargetPanel::Reload(bool bExplicit)
             Notify(Error);
         }
         Selected = State->Targets.Boxes.IsEmpty() ? INDEX_NONE : 0;
+        if (Selected == INDEX_NONE && !State->Targets.Partners.IsEmpty())
+        {
+            SelectedPartner = 0;
+        }
     }
     else
     {
@@ -386,12 +393,20 @@ void SJJAnimReviewTargetPanel::PostUndo(bool bSuccess)
 {
     if (bSuccess && bLoaded && State.IsValid() && !bClosed && !JJAnimReviewTargets::Equal(Presented, State->Targets))
     {
-        if (!State->Targets.Boxes.IsValidIndex(Selected))
+        if (!State->Targets.Partners.IsValidIndex(SelectedPartner))
+        {
+            SelectedPartner = INDEX_NONE;
+        }
+        if (SelectedPartner == INDEX_NONE && !State->Targets.Boxes.IsValidIndex(Selected))
         {
             Selected = State->Targets.Boxes.IsEmpty() ? INDEX_NONE : 0;
+            if (Selected == INDEX_NONE && !State->Targets.Partners.IsEmpty())
+            {
+                SelectedPartner = 0;
+            }
             DetailsScroll.Reset();
         }
-        else if (Presented.Boxes.Num() != State->Targets.Boxes.Num()
+        else if (Selected != INDEX_NONE && Presented.Boxes.Num() != State->Targets.Boxes.Num()
             && (!Presented.Boxes.IsValidIndex(Selected)
                 || Presented.Boxes[Selected].Name != State->Targets.Boxes[Selected].Name))
         {
@@ -424,6 +439,13 @@ bool SJJAnimReviewTargetPanel::Edit(const TFunction<void(FJJReviewTargets&)>& Op
     }
     FJJReviewTargets Next = State->Targets;
     Operation(Next);
+    FString Error;
+    if (!JJAnimReviewTargets::ValidateTargets(Next, Next.Asset, Error))
+    {
+        Notify(Error);
+        RebuildRows();
+        return false;
+    }
     if (JJAnimReviewTargets::Equal(Next, State->Targets))
     {
         return false;
@@ -459,6 +481,10 @@ bool SJJAnimReviewTargetPanel::AnchorWorld(int32 Index, FTransform& Transform) c
     if (!Preview || !Resolved.Boxes.IsValidIndex(Index))
     {
         return false;
+    }
+    if (!Resolved.Partners.IsEmpty())
+    {
+        return ResolveAnchorWorld(Resolved, Index, Transform);
     }
     const auto& Box = Resolved.Boxes[Index];
     if (!Box.Error.IsEmpty())
@@ -512,6 +538,7 @@ void SJJAnimReviewTargetPanel::Select(int32 Index)
         }
 
         Selected = Index;
+        SelectedPartner = INDEX_NONE;
         RebuildRows();
         Draw();
         if (const auto Preview = Scene())
@@ -541,8 +568,7 @@ bool SJJAnimReviewTargetPanel::StartDrag(bool bLegacy)
         return true;
     }
     FTransform Transform;
-    FVector Size;
-    if (!GetWorldBox(Selected, Transform, Size))
+    if (!GetSelectedTransform(Transform))
     {
         return false;
     }
@@ -591,6 +617,21 @@ bool SJJAnimReviewTargetPanel::Drag(const FVector& Translation, const FRotator& 
         return false;
     }
     FTransform World;
+    if (HasPartnerSelection())
+    {
+        if (!GetWorldPartner(SelectedPartner, World))
+        {
+            return false;
+        }
+        World.AddToTranslation(Translation);
+        World.SetRotation((Rotation.Quaternion() * World.GetRotation()).GetNormalized());
+        if (SolvePartnerWorld(State->Targets, SelectedPartner, World))
+        {
+            Resolved.Partners[SelectedPartner].Partner = State->Targets.Partners[SelectedPartner];
+            Draw();
+        }
+        return true;
+    }
     FTransform Anchor;
     FVector Size;
     if (!GetWorldBox(Selected, World, Size) || !AnchorWorld(Selected, Anchor))
@@ -616,6 +657,7 @@ bool SJJAnimReviewTargetPanel::Drag(const FVector& Translation, const FRotator& 
 
 void SJJAnimReviewTargetPanel::ResetDrawing()
 {
+    ResetPartnerDisplays();
     const auto Preview = BoundScene.Pin();
     if (Preview && Lines.IsValid())
     {
@@ -661,8 +703,8 @@ void SJJAnimReviewTargetPanel::Resolve()
     {
         return;
     }
-    Resolved = JJAnimReviewEngineCompat::ResolveTargets(Animation(), State->Targets, PreviewMesh->GetSkeletalMeshAsset());
-    if (Resolved.Boxes.IsEmpty())
+    Resolved = JJAnimReviewEngineCompat::ResolveTargets(Animation(), State->Targets, PreviewMesh->GetSkeletalMeshAsset(), &PartnerCache);
+    if (Resolved.Boxes.IsEmpty() && Resolved.Partners.IsEmpty())
     {
         Preview->InvalidateViews();
         return;
@@ -698,6 +740,7 @@ void SJJAnimReviewTargetPanel::Resolve()
             }
         }
     }
+    ResolvePartnerDisplays();
     Preview->RegisterOnPostTick(FSimpleDelegate::CreateSP(this, &SJJAnimReviewTargetPanel::Draw));
     Draw();
     Preview->InvalidateViews();
@@ -732,11 +775,31 @@ void SJJAnimReviewTargetPanel::Draw()
     }
     Lines->Flush();
     const int32 Frame = CurrentFrame();
+    const bool bHasPartners = !Resolved.Partners.IsEmpty();
+    FJJReviewPoseData LivePose;
+    FJJReviewSceneFrame LiveScene;
+    FTransform SceneBasis;
+    const bool bSceneValid = bHasPartners && LiveFrame(Resolved, LivePose, LiveScene, SceneBasis);
     for (int32 Index = 0; Index < State->Targets.Boxes.Num(); ++Index)
     {
         FTransform Transform;
         FVector Size;
-        const bool bValid = GetWorldBox(Index, Transform, Size);
+        bool bValid = false;
+        if (bHasPartners)
+        {
+            FTransform Anchor;
+            if (bSceneValid && Resolved.Boxes.IsValidIndex(Index)
+                && JJAnimReviewTargets::SceneAnchor(Resolved, Resolved.Boxes[Index], LivePose, LiveScene, Anchor))
+            {
+                Transform = JJAnimReviewTargets::BoxTransform(State->Targets.Boxes[Index], Anchor * SceneBasis);
+                Size = JJAnimReviewTargets::Vector(State->Targets.Boxes[Index].SizeCm);
+                bValid = true;
+            }
+        }
+        else
+        {
+            bValid = GetWorldBox(Index, Transform, Size);
+        }
         if (Labels.IsValidIndex(Index))
         {
             Labels[Index]->SetVisibility(bValid);
@@ -783,6 +846,10 @@ void SJJAnimReviewTargetPanel::Draw()
             }
         }
     }
+    if (bHasPartners)
+    {
+        DrawPartners(LivePose, LiveScene, SceneBasis, bSceneValid);
+    }
     UpdateWeaponTransforms();
 }
 
@@ -802,7 +869,10 @@ FString SJJAnimReviewTargetPanel::UniqueName(const FString& Base) const
     int32 Suffix = 2;
     while (State->Targets.Boxes.ContainsByPredicate([&](const FJJReviewBox& Box)
     {
-        return Box.Name == Name;
+        return Box.Name.Equals(Name, ESearchCase::IgnoreCase);
+    }) || State->Targets.Partners.ContainsByPredicate([&](const FJJReviewPartner& Partner)
+    {
+        return Partner.Name.Equals(Name, ESearchCase::IgnoreCase);
     }))
     {
         Name = Base.Left(32) + FString::Printf(TEXT("_%d"), Suffix++);
@@ -835,6 +905,7 @@ void SJJAnimReviewTargetPanel::AddBox(bool bDuplicate)
         PendingWeapon.Reset();
         DetailsScroll.Reset();
         Selected = Next.Boxes.Add(Box);
+        SelectedPartner = INDEX_NONE;
     });
 }
 
@@ -886,7 +957,7 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
     FJJReviewTargets Draft = State->Targets;
     Draft.Boxes[Selected].Anchor = Anchor;
     UDebugSkelMeshComponent* Preview = Mesh();
-    auto Candidate = JJAnimReviewEngineCompat::ResolveTargets(Animation(), Draft, Preview ? Preview->GetSkeletalMeshAsset() : nullptr);
+    auto Candidate = JJAnimReviewEngineCompat::ResolveTargets(Animation(), Draft, Preview ? Preview->GetSkeletalMeshAsset() : nullptr, &PartnerCache);
     if (!Candidate.Boxes.IsValidIndex(Selected))
     {
         return;
@@ -894,7 +965,11 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
     const auto& ResolvedBox = Candidate.Boxes[Selected];
     FTransform NewAnchor = FTransform::Identity;
     bool bHasAnchor = ResolvedBox.Error.IsEmpty();
-    if (Anchor.Kind == TEXT("floor"))
+    if (!Candidate.Partners.IsEmpty())
+    {
+        bHasAnchor = ResolveAnchorWorld(Candidate, Selected, NewAnchor);
+    }
+    else if (Anchor.Kind == TEXT("floor"))
     {
         NewAnchor = FloorBasis();
     }
@@ -1131,9 +1206,14 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             })
         ];
     }
+    BuildPartnerRows();
     const FJJReviewBox* Box = SelectedBox();
     if (!Box)
     {
+        if (DetailsScroll.IsValid())
+        {
+            DetailsScroll->SetScrollOffset(ScrollOffset);
+        }
         return;
     }
     auto Details = SNew(SVerticalBox);
@@ -1222,17 +1302,43 @@ void SJJAnimReviewTargetPanel::RebuildRows()
         KindLabel = TEXT("본/소켓");
     }
 
+    TArray<FString> AnchorKinds = {TEXT("바닥"), TEXT("본/소켓"), TEXT("무기 소켓")};
+    if (!State->Targets.Partners.IsEmpty())
+    {
+        AnchorKinds.Add(TEXT("상대 본/소켓"));
+    }
+    if (DisplayAnchor.Kind == TEXT("partner"))
+    {
+        KindLabel = TEXT("상대 본/소켓");
+    }
     Details->AddSlot().AutoHeight()
     [
-        Choice(KindLabel, {TEXT("바닥"), TEXT("본/소켓"), TEXT("무기 소켓")}, [this](const FString& Kind)
+        Choice(KindLabel, AnchorKinds, [this](const FString& Kind)
         {
             FJJReviewAnchor Anchor = DisplayedAnchor();
             if (Kind == TEXT("바닥"))
             {
                 Anchor = FJJReviewAnchor();
             }
+            else if (Kind == TEXT("상대 본/소켓"))
+            {
+                Anchor = FJJReviewAnchor();
+                Anchor.Kind = TEXT("partner");
+                Anchor.Partner = State->Targets.Partners[0].Name;
+                const auto Sockets = PartnerSockets(Resolved.Partners[0]);
+                if (Sockets.IsEmpty())
+                {
+                    Notify(TEXT("상대의 소켓 또는 본을 찾을 수 없습니다."));
+                    return;
+                }
+                Anchor.Socket = FName(*Sockets[0]);
+            }
             else
             {
+                if (Anchor.Kind == TEXT("partner"))
+                {
+                    Anchor = FJJReviewAnchor();
+                }
                 Anchor.Kind = Kind == TEXT("본/소켓") ? TEXT("bone") : TEXT("weapon");
                 if (Anchor.Kind == TEXT("bone"))
                 {
@@ -1256,7 +1362,11 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             ChangeAnchor(Anchor);
         })
     ];
-    if (DisplayAnchor.Kind != TEXT("floor"))
+    if (DisplayAnchor.Kind == TEXT("partner"))
+    {
+        BuildPartnerAnchorRows(Details, DisplayAnchor);
+    }
+    else if (DisplayAnchor.Kind != TEXT("floor"))
     {
         Details->AddSlot().AutoHeight()
         [

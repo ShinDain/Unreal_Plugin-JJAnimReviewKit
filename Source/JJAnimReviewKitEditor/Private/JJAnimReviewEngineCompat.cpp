@@ -207,7 +207,7 @@ namespace JJAnimReviewEngineCompat
     }
 
     bool Sample(UAnimSequence* Animation, const TArray<double>& Times,
-        FJJReviewPoseData& Output, FString& Error)
+        FJJReviewPoseData& Output, FString& Error, USkeletalMesh* OptionalMesh)
     {
         check(IsInGameThread());
         Output = FJJReviewPoseData();
@@ -232,7 +232,8 @@ namespace JJAnimReviewEngineCompat
         Options.bIncorporateRootMotionIntoPose = true;
         Options.bExtractRootMotion = false;
         Options.bEvaluateCurves = false;
-        const FReferenceSkeleton& Reference = Animation->GetSkeleton()->GetReferenceSkeleton();
+        Options.OptionalSkeletalMesh = OptionalMesh;
+        const FReferenceSkeleton& Reference = OptionalMesh ? OptionalMesh->GetRefSkeleton() : Animation->GetSkeleton()->GetReferenceSkeleton();
         if (Reference.GetNum() == 0)
         {
             Error = TEXT("Sampling requires a skeleton root bone");

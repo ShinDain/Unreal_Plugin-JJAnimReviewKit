@@ -14,13 +14,15 @@ struct HJJReviewTargetProxy : public HHitProxy
 {
     DECLARE_HIT_PROXY();
 
-    explicit HJJReviewTargetProxy(int32 InIndex)
+    explicit HJJReviewTargetProxy(int32 InIndex, bool bInPartner = false)
         : HHitProxy(HPP_World)
         , Index(InIndex)
+        , bPartner(bInPartner)
     {
     }
 
     int32 Index;
+    bool bPartner;
 };
 
 IMPLEMENT_HIT_PROXY(HJJReviewTargetProxy, HHitProxy);
@@ -44,14 +46,15 @@ SJJAnimReviewTargetPanel* FJJReviewTargetMode::Panel() const
 bool FJJReviewTargetMode::UsesTransformWidget() const
 {
     FTransform Transform;
-    FVector Size;
     const auto* Session = Panel();
-    return Session && Session->GetWorldBox(Session->GetSelected(), Transform, Size);
+    return Session && Session->GetSelectedTransform(Transform);
 }
 
 bool FJJReviewTargetMode::UsesTransformWidget(UE::Widget::EWidgetMode Mode) const
 {
-    return UsesTransformWidget() && (Mode == UE::Widget::WM_Translate || Mode == UE::Widget::WM_Rotate || Mode == UE::Widget::WM_Scale);
+    const auto* Session = Panel();
+    return UsesTransformWidget() && (Mode == UE::Widget::WM_Translate || Mode == UE::Widget::WM_Rotate
+        || (Mode == UE::Widget::WM_Scale && Session && !Session->HasPartnerSelection()));
 }
 
 bool FJJReviewTargetMode::ShouldDrawWidget() const
@@ -72,9 +75,8 @@ bool FJJReviewTargetMode::CanCycleWidgetMode() const
 FVector FJJReviewTargetMode::GetWidgetLocation() const
 {
     FTransform Transform;
-    FVector Size;
     const auto* Session = Panel();
-    if (Session && Session->GetWorldBox(Session->GetSelected(), Transform, Size))
+    if (Session && Session->GetSelectedTransform(Transform))
     {
         return Transform.GetLocation();
     }
@@ -84,9 +86,8 @@ FVector FJJReviewTargetMode::GetWidgetLocation() const
 bool FJJReviewTargetMode::GetCustomDrawingCoordinateSystem(FMatrix& Matrix, void* Data)
 {
     FTransform Transform;
-    FVector Size;
     const auto* Session = Panel();
-    if (!Session || !Session->GetWorldBox(Session->GetSelected(), Transform, Size))
+    if (!Session || !Session->GetSelectedTransform(Transform))
     {
         return false;
     }
@@ -104,7 +105,15 @@ bool FJJReviewTargetMode::HandleClick(FEditorViewportClient* Client, HHitProxy* 
     auto* Session = Panel();
     if (Session && Proxy && Proxy->IsA(HJJReviewTargetProxy::StaticGetType()))
     {
-        Session->Select(static_cast<HJJReviewTargetProxy*>(Proxy)->Index);
+        const auto* Target = static_cast<HJJReviewTargetProxy*>(Proxy);
+        if (Target->bPartner)
+        {
+            Session->SelectPartner(Target->Index);
+        }
+        else
+        {
+            Session->Select(Target->Index);
+        }
         return true;
     }
     return false;
@@ -125,6 +134,17 @@ void FJJReviewTargetMode::Render(const FSceneView* View, FViewport* Viewport, FP
         {
             PDI->SetHitProxy(new HJJReviewTargetProxy(Index));
             DrawBox(PDI, Transform.ToMatrixNoScale(), Size * 0.5,
+                GEngine->ConstraintLimitMaterialPrismatic->GetRenderProxy(), SDPG_World);
+            PDI->SetHitProxy(nullptr);
+        }
+    }
+    for (int32 Index = 0; Index < Session->PartnerCount(); ++Index)
+    {
+        FTransform Transform;
+        if (Session->GetWorldPartner(Index, Transform))
+        {
+            PDI->SetHitProxy(new HJJReviewTargetProxy(Index, true));
+            DrawBox(PDI, Transform.ToMatrixNoScale(), FVector(7.0),
                 GEngine->ConstraintLimitMaterialPrismatic->GetRenderProxy(), SDPG_World);
             PDI->SetHitProxy(nullptr);
         }
