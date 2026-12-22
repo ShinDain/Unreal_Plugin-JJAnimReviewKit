@@ -296,7 +296,7 @@ bool FJJAnimReviewR9aValidateTest::RunTest(const FString& Parameters)
     TestTrue(FString::Printf(TEXT("Round trips (%s)"), *Error), JJAnimReviewModel::FromJson(Json, Loaded, Error));
     TestTrue(TEXT("Values compare equal after the round trip"), Equal(Good, Loaded));
     TestFalse(TEXT("Unknown field is rejected"), JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"boxes\""), TEXT("\"x\": 1, \"boxes\"")), Loaded, Error));
-    TestFalse(TEXT("Another version is rejected"), JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"schemaVersion\": 1"), TEXT("\"schemaVersion\": 2")), Loaded, Error));
+    TestFalse(TEXT("Another version is rejected"), JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"schemaVersion\": 2"), TEXT("\"schemaVersion\": 3")), Loaded, Error));
 
     FJJReviewClipInfo Clip;
     Clip.Asset = R9aFake;
