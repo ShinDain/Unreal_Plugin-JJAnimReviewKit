@@ -471,6 +471,10 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     if (!Store.SaveTargets(Targets, SnapshotError, Bundle.Take))
     {
         Bundle.Warnings.Add(SnapshotError);
+        if (!Request.bCapture && !Store.Save(Bundle, Pose, Response.Error, TargetLine))
+        {
+            return Response;
+        }
     }
     if (Request.bCapture)
     {

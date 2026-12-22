@@ -17,6 +17,7 @@ class UMeshComponent;
 class UTextRenderComponent;
 class UAnimSingleNodeInstance;
 class SVerticalBox;
+class SScrollBox;
 class FScopedTransaction;
 
 UCLASS(Transient)
@@ -85,8 +86,9 @@ private:
     void UpdateWeaponTransforms();
 
     FJJReviewBox* SelectedBox();
+    FJJReviewAnchor DisplayedAnchor();
     FString UniqueName(const FString& Base) const;
-    void Edit(const TFunction<void(FJJReviewTargets&)>& Operation);
+    bool Edit(const TFunction<void(FJJReviewTargets&)>& Operation);
     void AddBox(bool bDuplicate);
     void RemoveBox();
     void ChangeAnchor(const FJJReviewAnchor& Anchor);
@@ -105,9 +107,11 @@ private:
     FJJReviewTargets Saved;
     FJJReviewTargets Presented;
     TOptional<FTransform> PendingAnchorWorld;
+    TOptional<FJJReviewAnchor> PendingWeapon;
     FJJReviewResolvedTargets Resolved;
     FJJReviewPoseData CachedPose;
     TSharedPtr<SVerticalBox> Rows;
+    TSharedPtr<SScrollBox> DetailsScroll;
     int32 Selected = INDEX_NONE;
     bool bLoaded = false;
     bool bClosed = false;

@@ -91,6 +91,7 @@ namespace JJAnimReviewTargetPanelCompatPrivate
     TSharedRef<SWidget> Number(double Value, double Min, double Max, TFunction<void(double)> Action)
     {
         return SNew(SSpinBox<double>).Value(Value).MinValue(Min).MaxValue(Max)
+            .EnableSlider(false)
             .OnValueCommitted_Lambda([Action = MoveTemp(Action)](double NewValue, ETextCommit::Type)
             {
                 if (FMath::IsFinite(NewValue))
@@ -236,6 +237,8 @@ void SJJAnimReviewTargetPanel::Reload(bool bExplicit)
     Saved = FJJReviewTargets();
     Selected = INDEX_NONE;
     PendingAnchorWorld.Reset();
+    PendingWeapon.Reset();
+    DetailsScroll.Reset();
     FString Error;
     UAnimSequence* Anim = Animation();
     CurrentAsset = Anim ? Anim->GetPathName() : FString();
@@ -275,6 +278,7 @@ void SJJAnimReviewTargetPanel::AnimationChanged()
 void SJJAnimReviewTargetPanel::MeshChanged()
 {
     StopMode();
+    PendingWeapon.Reset();
     Resolve();
     RebuildRows();
 }
@@ -385,8 +389,17 @@ void SJJAnimReviewTargetPanel::PostUndo(bool bSuccess)
         if (!State->Targets.Boxes.IsValidIndex(Selected))
         {
             Selected = State->Targets.Boxes.IsEmpty() ? INDEX_NONE : 0;
+            DetailsScroll.Reset();
         }
+        else if (Presented.Boxes.Num() != State->Targets.Boxes.Num()
+            && (!Presented.Boxes.IsValidIndex(Selected)
+                || Presented.Boxes[Selected].Name != State->Targets.Boxes[Selected].Name))
+        {
+            DetailsScroll.Reset();
+        }
+
         PendingAnchorWorld.Reset();
+        PendingWeapon.Reset();
         Changed();
     }
 }
@@ -403,22 +416,23 @@ void SJJAnimReviewTargetPanel::Changed()
     ScheduleSave();
 }
 
-void SJJAnimReviewTargetPanel::Edit(const TFunction<void(FJJReviewTargets&)>& Operation)
+bool SJJAnimReviewTargetPanel::Edit(const TFunction<void(FJJReviewTargets&)>& Operation)
 {
     if (!bLoaded || bDragging || !State.IsValid())
     {
-        return;
+        return false;
     }
     FJJReviewTargets Next = State->Targets;
     Operation(Next);
     if (JJAnimReviewTargets::Equal(Next, State->Targets))
     {
-        return;
+        return false;
     }
     const FScopedTransaction Transaction(FText::FromString(TEXT("상호작용 대상 수정")));
     State->Modify();
     State->Targets = MoveTemp(Next);
     Changed();
+    return true;
 }
 
 FTransform SJJAnimReviewTargetPanel::FloorBasis() const
@@ -491,6 +505,12 @@ void SJJAnimReviewTargetPanel::Select(int32 Index)
     if (State.IsValid() && State->Targets.Boxes.IsValidIndex(Index))
     {
         PendingAnchorWorld.Reset();
+        if (Selected != Index)
+        {
+            PendingWeapon.Reset();
+            DetailsScroll.Reset();
+        }
+
         Selected = Index;
         RebuildRows();
         Draw();
@@ -771,6 +791,11 @@ FJJReviewBox* SJJAnimReviewTargetPanel::SelectedBox()
     return State.IsValid() && State->Targets.Boxes.IsValidIndex(Selected) ? &State->Targets.Boxes[Selected] : nullptr;
 }
 
+FJJReviewAnchor SJJAnimReviewTargetPanel::DisplayedAnchor()
+{
+    return PendingWeapon.IsSet() ? PendingWeapon.GetValue() : SelectedBox()->Anchor;
+}
+
 FString SJJAnimReviewTargetPanel::UniqueName(const FString& Base) const
 {
     FString Name = Base.Left(32);
@@ -807,6 +832,8 @@ void SJJAnimReviewTargetPanel::AddBox(bool bDuplicate)
     PendingAnchorWorld.Reset();
     Edit([&](FJJReviewTargets& Next)
     {
+        PendingWeapon.Reset();
+        DetailsScroll.Reset();
         Selected = Next.Boxes.Add(Box);
     });
 }
@@ -820,6 +847,8 @@ void SJJAnimReviewTargetPanel::RemoveBox()
     PendingAnchorWorld.Reset();
     Edit([&](FJJReviewTargets& Next)
     {
+        PendingWeapon.Reset();
+        DetailsScroll.Reset();
         const FString Name = Next.Boxes[Selected].Name;
         Next.Boxes.RemoveAt(Selected);
         Next.Rules.RemoveAll([&](const FJJReviewBoxRule& Rule)
@@ -836,6 +865,16 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
     {
         return;
     }
+
+    if (Anchor.Kind == TEXT("weapon") && Anchor.WeaponMesh.IsEmpty())
+    {
+        PendingWeapon = Anchor;
+        RebuildRows();
+        Notify(TEXT("무기 메시를 고르면 적용됩니다."));
+        return;
+    }
+
+    PendingWeapon.Reset();
     FTransform World;
     FVector Size;
     bool bHadWorld = GetWorldBox(Selected, World, Size);
@@ -880,7 +919,7 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
     {
         PendingAnchorWorld.Reset();
     }
-    Edit([&](FJJReviewTargets& Next)
+    const bool bEdited = Edit([&](FJJReviewTargets& Next)
     {
         auto& Box = Next.Boxes[Selected];
         Box.Anchor = Anchor;
@@ -889,6 +928,11 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
             JJAnimReviewTargetPanelCompatPrivate::SetOffset(Box, World, NewAnchor);
         }
     });
+    if (!bEdited)
+    {
+        RebuildRows();
+    }
+
     if (!bHasAnchor)
     {
         Notify(ResolvedBox.Error);
@@ -1016,6 +1060,9 @@ void SJJAnimReviewTargetPanel::RebuildRows()
     {
         return;
     }
+
+    const float ScrollOffset = DetailsScroll.IsValid() ? DetailsScroll->GetScrollOffset() : 0.0f;
+    DetailsScroll.Reset();
     Rows->ClearChildren();
     Rows->AddSlot().AutoHeight()
     [
@@ -1094,7 +1141,7 @@ void SJJAnimReviewTargetPanel::RebuildRows()
     [
         SNew(SBox).MaxDesiredHeight(340)
         [
-            SNew(SScrollBox)
+            SAssignNew(DetailsScroll, SScrollBox)
             + SScrollBox::Slot()
             [
                 Details
@@ -1164,13 +1211,22 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             Row
         ];
     }
-    const FString KindLabel = Box->Anchor.Kind == TEXT("floor") ? TEXT("바닥") :
-        (Box->Anchor.Kind == TEXT("bone") ? TEXT("본/소켓") : TEXT("무기 소켓"));
+    const FJJReviewAnchor DisplayAnchor = DisplayedAnchor();
+    FString KindLabel = TEXT("무기 소켓");
+    if (DisplayAnchor.Kind == TEXT("floor"))
+    {
+        KindLabel = TEXT("바닥");
+    }
+    else if (DisplayAnchor.Kind == TEXT("bone"))
+    {
+        KindLabel = TEXT("본/소켓");
+    }
+
     Details->AddSlot().AutoHeight()
     [
         Choice(KindLabel, {TEXT("바닥"), TEXT("본/소켓"), TEXT("무기 소켓")}, [this](const FString& Kind)
         {
-            FJJReviewAnchor Anchor = SelectedBox()->Anchor;
+            FJJReviewAnchor Anchor = DisplayedAnchor();
             if (Kind == TEXT("바닥"))
             {
                 Anchor = FJJReviewAnchor();
@@ -1200,25 +1256,25 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             ChangeAnchor(Anchor);
         })
     ];
-    if (Box->Anchor.Kind != TEXT("floor"))
+    if (DisplayAnchor.Kind != TEXT("floor"))
     {
         Details->AddSlot().AutoHeight()
         [
-            Choice(Box->Anchor.Socket.ToString(), SocketNames(FString()), [this](const FString& Name)
+            Choice(DisplayAnchor.Socket.ToString(), SocketNames(FString()), [this](const FString& Name)
             {
-                auto Anchor = SelectedBox()->Anchor;
+                auto Anchor = DisplayedAnchor();
                 Anchor.Socket = FName(*Name);
                 ChangeAnchor(Anchor);
             })
         ];
     }
-    if (Box->Anchor.Kind == TEXT("weapon"))
+    if (DisplayAnchor.Kind == TEXT("weapon"))
     {
         Details->AddSlot().AutoHeight()
         [
             SNew(SObjectPropertyEntryBox)
             .AllowedClass(UObject::StaticClass())
-            .ObjectPath(Box->Anchor.WeaponMesh)
+            .ObjectPath(DisplayAnchor.WeaponMesh)
             .OnShouldFilterAsset_Lambda([](const FAssetData& Asset)
             {
                 return Asset.AssetClassPath != UStaticMesh::StaticClass()->GetClassPathName()
@@ -1226,20 +1282,20 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             })
             .OnObjectChanged_Lambda([this](const FAssetData& Asset)
             {
-                auto Anchor = SelectedBox()->Anchor;
+                auto Anchor = DisplayedAnchor();
                 Anchor.WeaponMesh = Asset.IsValid() ? Asset.GetSoftObjectPath().ToString() : FString();
                 Anchor.WeaponSocket = NAME_None;
                 ChangeAnchor(Anchor);
             })
         ];
-        if (!Box->Anchor.WeaponMesh.IsEmpty())
+        if (!DisplayAnchor.WeaponMesh.IsEmpty())
         {
             Details->AddSlot().AutoHeight()
             [
-                Choice(Box->Anchor.WeaponSocket.IsNone() ? TEXT("무기 원점") : Box->Anchor.WeaponSocket.ToString(),
-                    SocketNames(Box->Anchor.WeaponMesh), [this](const FString& Name)
+                Choice(DisplayAnchor.WeaponSocket.IsNone() ? TEXT("무기 원점") : DisplayAnchor.WeaponSocket.ToString(),
+                    SocketNames(DisplayAnchor.WeaponMesh), [this](const FString& Name)
                     {
-                        auto Anchor = SelectedBox()->Anchor;
+                        auto Anchor = DisplayedAnchor();
                         Anchor.WeaponSocket = FName(*Name);
                         ChangeAnchor(Anchor);
                     })
@@ -1406,6 +1462,8 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             ]
         ];
     }
+
+    DetailsScroll->SetScrollOffset(ScrollOffset);
 }
 
 

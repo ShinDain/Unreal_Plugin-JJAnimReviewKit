@@ -4,6 +4,8 @@
 
 #include "Animation/AnimSequence.h"
 #include "Editor.h"
+#include "Engine/Selection.h"
+#include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "IAnimationEditor.h"
 #include "JJAnimReviewEngineCompat.h"
@@ -20,7 +22,11 @@
 #include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSpinBox.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Text/STextBlock.h"
 
 namespace JJAnimReviewKitR9aTestsPrivate
 {
@@ -30,6 +36,55 @@ namespace JJAnimReviewKitR9aTestsPrivate
     // Engine content, so the plugin tests need no project assets.
     const FString R9aIdle = TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/Tutorial_Idle.Tutorial_Idle");
     const FString R9aWalk = TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/Tutorial_Walk_Fwd.Tutorial_Walk_Fwd");
+
+    // SMenuAnchor keeps its content protected; reading it through a derived class avoids opening real popup windows.
+    struct FR9aMenu : public SMenuAnchor
+    {
+        static TSharedPtr<SWidget> Content(SMenuAnchor& Anchor)
+        {
+            return Anchor.*(&FR9aMenu::MenuContent);
+        }
+    };
+
+    void R9aCollect(const TSharedRef<SWidget>& Widget, const TCHAR* Type, TArray<TSharedRef<SWidget>>& Found)
+    {
+        if (Widget->GetType() == FName(Type))
+        {
+            Found.Add(Widget);
+        }
+        FChildren* Children = Widget->GetChildren();
+        for (int32 Index = 0; Index < Children->Num(); ++Index)
+        {
+            R9aCollect(Children->GetChildAt(Index), Type, Found);
+        }
+    }
+
+    // Clicks the named entry of whichever drop-down in the panel offers it.
+    bool R9aPick(const TSharedRef<SWidget>& Panel, const FString& Option)
+    {
+        TArray<TSharedRef<SWidget>> Combos;
+        R9aCollect(Panel, TEXT("SComboButton"), Combos);
+        for (const TSharedRef<SWidget>& Combo : Combos)
+        {
+            const TSharedPtr<SWidget> Menu = FR9aMenu::Content(static_cast<SComboButton&>(Combo.Get()));
+            TArray<TSharedRef<SWidget>> Buttons;
+            if (Menu.IsValid())
+            {
+                R9aCollect(Menu.ToSharedRef(), TEXT("SButton"), Buttons);
+            }
+            for (const TSharedRef<SWidget>& Button : Buttons)
+            {
+                TArray<TSharedRef<SWidget>> Texts;
+                R9aCollect(Button, TEXT("STextBlock"), Texts);
+                if (!Texts.IsEmpty() && static_cast<STextBlock&>(Texts[0].Get()).GetText().ToString() == Option)
+                {
+                    static_cast<SButton&>(Button.Get()).SimulateClick();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     FJJReviewBox R9aBox(const FString& Name, const FVector& Location, const FVector& Size = FVector(20))
     {
@@ -401,6 +456,23 @@ bool FJJAnimReviewR9aRunTest::RunTest(const FString& Parameters)
     FFileHelper::LoadFileToString(Markdown, *(Take / TEXT("review.md")));
     TestTrue(TEXT("Summary names the boxes"), Markdown.Contains(TEXT("대상: grip(hand_r), wall(바닥)")));
 
+    // A folder in the place of the copy makes only the copy fail.
+    const FString Copy = Take / TEXT("targets.json");
+    IFileManager::Get().Delete(*Copy);
+    IFileManager::Get().MakeDirectory(*Copy);
+    Response = JJAnimReviewService::Run(Request);
+    auto IsCopyWarning = [](const FString& Warning)
+    {
+        return Warning.Contains(TEXT("Cannot save targets.json"));
+    };
+    TestEqual(TEXT("A failed copy does not stop the review"), Response.ExitCode, 1);
+    TestTrue(TEXT("A failed copy is recorded in review.json"), Latest(Bundle) && Bundle.Warnings.ContainsByPredicate(IsCopyWarning));
+    Markdown.Reset();
+    FFileHelper::LoadFileToString(Markdown, *(Take / TEXT("review.md")));
+    TestTrue(TEXT("A failed copy is recorded in review.md"), IsCopyWarning(Markdown));
+    TestTrue(TEXT("The second save keeps the box line"), Markdown.Contains(TEXT("대상: grip(hand_r), wall(바닥)")));
+    IFileManager::Get().DeleteDirectory(*Copy, false, true);
+
     Targets.Boxes[0].Anchor.Socket = TEXT("no_such_socket");
     Place(Targets);
     Response = JJAnimReviewService::Run(Request);
@@ -656,6 +728,135 @@ bool FJJAnimReviewR9aNumberTest::RunTest(const FString& Parameters)
             !Fields[Index]->GetEnableSlider() || bUnlimited || Max - Min <= 1000);
     }
     Fields.Reset();
+    Subsystem->CloseAllEditorsForAsset(Idle.Get());
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
+// Choosing the weapon anchor waits for a mesh; until then every other edit still saves.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewR9aWeaponTest, "JJAnimReviewKit.R9a.PanelWeaponPending", R9aTestFlags)
+
+bool FJJAnimReviewR9aWeaponTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = R9aDirectory(FString(), R9aIdle);
+    if (IFileManager::Get().DirectoryExists(*Directory))
+    {
+        AddError(TEXT("A real review folder exists for the engine test clip; refusing to touch it."));
+        return false;
+    }
+    FString Error;
+    const FString MeshPath = TEXT("/Engine/EngineMeshes/Cube.Cube");
+    const TStrongObjectPtr<UStaticMesh> Mesh(LoadObject<UStaticMesh>(nullptr, *MeshPath));
+    const TStrongObjectPtr<UAnimSequence> Idle(JJAnimReviewEngineCompat::LoadAnimation(R9aIdle, Error));
+    auto* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+    if (!TestTrue(TEXT("Clip, mesh and editor are available"), Idle.IsValid() && Mesh.IsValid() && Subsystem))
+    {
+        return false;
+    }
+    const FJJReviewTargets Start = R9aTargets(R9aIdle, { R9aBox(TEXT("b"), FVector(10, 0, 50)) });
+    JJAnimReviewService::SaveTargets(R9aIdle, R9aTargets(R9aIdle, {}), Start, Error);
+    Subsystem->OpenEditorForAsset(Idle.Get());
+    if (IAssetEditorInstance* Instance = Subsystem->FindEditorForAsset(Idle.Get(), false))
+    {
+        const TWeakPtr<IAnimationEditor> Editor = StaticCastSharedRef<IAnimationEditor>(static_cast<IAnimationEditor*>(Instance)->AsShared());
+        FString Status;
+        auto Open = [&]()
+        {
+            TSharedRef<SJJAnimReviewTargetPanel> Panel = SNew(SJJAnimReviewTargetPanel).Editor(Editor)
+                .SelectedBones([]()
+                {
+                    return TArray<FName>{ FName(TEXT("hand_r")) };
+                })
+                .Status([&Status](const FString& Message)
+                {
+                    Status = Message;
+                });
+            Panel->Reload(false);
+            return Panel;
+        };
+        auto Find = [](const TSharedRef<SJJAnimReviewTargetPanel>& Panel, const TCHAR* Type)
+        {
+            TArray<TSharedRef<SWidget>> Found;
+            R9aCollect(Panel, Type, Found);
+            return Found;
+        };
+        auto Scroll = [&](const TSharedRef<SJJAnimReviewTargetPanel>& Panel) -> SScrollBox*
+        {
+            const auto Found = Find(Panel, TEXT("SScrollBox"));
+            return Found.IsEmpty() ? nullptr : static_cast<SScrollBox*>(&Found[0].Get());
+        };
+        auto Disk = [&]()
+        {
+            FJJReviewTargets Value;
+            JJAnimReviewService::ReadTargets(R9aIdle, Value, Error);
+            return Value.Boxes.Num() == 1 ? Value.Boxes[0] : FJJReviewBox();
+        };
+        const TCHAR* Picker = TEXT("SObjectPropertyEntryBox");
+
+        TSharedRef<SJJAnimReviewTargetPanel> Panel = Open();
+        if (TestNotNull(TEXT("Details scroll exists"), Scroll(Panel)))
+        {
+            Scroll(Panel)->SetScrollOffset(50);
+        }
+        TestTrue(TEXT("Weapon anchor can be picked"), R9aPick(Panel, TEXT("무기 소켓")));
+        TestTrue(TEXT("The user is told to pick a mesh: ") + Status, Status.Contains(TEXT("무기 메시를 고르면")));
+        TestEqual(TEXT("Mesh picker is shown"), Find(Panel, Picker).Num(), 1);
+        TestTrue(TEXT("Rebuilding keeps the scroll offset"), Scroll(Panel) && FMath::IsNearlyEqual(Scroll(Panel)->GetScrollOffset(), 50.f));
+        TestTrue(TEXT("The box can still be dragged"), Panel->StartDrag(true));
+        Panel->Drag(FVector(25, 0, 0), FRotator::ZeroRotator, FVector::ZeroVector);
+        Panel->EndDrag();
+        TestEqual(TEXT("The choice survives another edit"), Find(Panel, Picker).Num(), 1);
+        Panel->Close();
+        TestTrue(TEXT("An edit made while waiting is saved: ") + Status, FMath::IsNearlyEqual(Disk().LocationCm.X, 35.0, 0.01));
+        TestEqual(TEXT("The waiting anchor itself is not saved"), Disk().Anchor.Kind, FString(TEXT("floor")));
+
+        Panel = Open();
+        TestTrue(TEXT("Reload starts at the top"), Scroll(Panel) && Scroll(Panel)->GetScrollOffset() == 0.f);
+        R9aPick(Panel, TEXT("무기 소켓"));
+        TestTrue(TEXT("Floor can be picked again"), R9aPick(Panel, TEXT("바닥")));
+        TestEqual(TEXT("Going back removes the mesh picker"), Find(Panel, Picker).Num(), 0);
+
+        FTransform Before;
+        FTransform After;
+        FVector Size;
+        Panel->GetWorldBox(0, Before, Size);
+        R9aPick(Panel, TEXT("무기 소켓"));
+        const auto Pickers = Find(Panel, Picker);
+        TArray<TSharedRef<SWidget>> Buttons;
+        if (!Pickers.IsEmpty())
+        {
+            // The first tool button of the engine picker is "use selected asset".
+            TArray<TSharedRef<SWidget>> Tools;
+            R9aCollect(Pickers[0], TEXT("SPropertyEditorButton"), Tools);
+            if (!Tools.IsEmpty())
+            {
+                R9aCollect(Tools[0], TEXT("SButton"), Buttons);
+            }
+        }
+        if (TestFalse(TEXT("Picker has a use-selected button"), Buttons.IsEmpty()))
+        {
+            GEditor->GetSelectedObjects()->DeselectAll();
+            GEditor->GetSelectedObjects()->Select(Mesh.Get());
+            TestTrue(TEXT("The mesh is the selected asset"), GEditor->GetSelectedObjects()->GetTop(UObject::StaticClass()) == Mesh.Get());
+            Status.Reset();
+            {
+                // Otherwise an open content browser replaces this selection with its own, empty one.
+                const TGuardValue<FSimpleMulticastDelegate> NoSync(FEditorDelegates::LoadSelectedAssetsIfNeeded, FSimpleMulticastDelegate());
+                static_cast<SButton&>(Buttons[0].Get()).SimulateClick();
+            }
+            GEditor->GetSelectedObjects()->DeselectAll();
+        }
+        TestTrue(TEXT("Picking the mesh is accepted: ") + Status, !Status.Contains(TEXT("무기 메시를 고르면")));
+        TestTrue(TEXT("The box stays where it was"), Panel->GetWorldBox(0, After, Size) && After.Equals(Before, 0.05));
+        Panel->Close();
+        TestEqual(TEXT("With a mesh the weapon anchor is saved: ") + Status, Disk().Anchor.Kind, FString(TEXT("weapon")));
+        TestEqual(TEXT("Mesh is saved"), Disk().Anchor.WeaponMesh, MeshPath);
+        TestEqual(TEXT("Weapon hangs on the selected bone"), Disk().Anchor.Socket, FName(TEXT("hand_r")));
+    }
+    else
+    {
+        AddError(TEXT("Animation editor did not open"));
+    }
     Subsystem->CloseAllEditorsForAsset(Idle.Get());
     IFileManager::Get().DeleteDirectory(*Directory, false, true);
     return true;
