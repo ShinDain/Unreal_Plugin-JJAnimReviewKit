@@ -120,6 +120,17 @@ The A40–A43 viewport/capture behavior requires GUI verification. The second R9
 
 A45–A48 require GUI verification on representative paired clips. Montage segments, play rates, blend, and game attachment settings are outside the approximation.
 
+## R10 — annotation input and brief.json v1
+
+| ID | Public route / policy | Current evidence |
+|---|---|---|
+| A50 | Win32 clipboard registered PNG preferred, otherwise CF_DIB with synthesized BITMAPFILEHEADER. GlobalLock/GlobalUnlock and OpenClipboard/CloseClipboard paired. FImageUtils DecompressImage/CompressImage and ImageCore BGRA8 enforce PNG output and opaque DIB alpha. SMultiLineEditableTextBox OnKeyDownHandler intercepts Ctrl+V only for image-only clipboard. | Windows/WindowsHWrapper.h; Runtime/Engine/Public/ImageUtils.h; Runtime/ImageCore/Public/ImageCore.h; Slate/Public/Widgets/Input/SMultiLineEditableTextBox.h; JJAnimReviewNoteInputCompat.cpp |
+| A51 | brief.json v1 strictly validated independently of existing schemas; same-directory .next replacement follows A36. Writer lock protects optimistic comparison, image import/cleanup and summary refresh. | JJAnimReviewStore::ReadBrief/SaveBrief; JJAnimReviewService::SaveBrief |
+| A52 | Last frame uses round(durationSeconds × rateNumerator / rateDenominator). Pose fields are emitted before large arrays by current serializer; read at most 4096 bytes per required take; missing metadata means unknown. | JJAnimReviewTypes.h FJJReviewPoseData; JJAnimReviewStore::ReadAnnotationFrames; JJAnimReviewModel::LastFrameFromPosePrefix |
+| A53 | New non-duplicate target placement with attach_me composes local offset with scale-free preview component world transform, then makes it relative to the LiveFrame scene basis. | JJAnimReviewTargetPanelCompat.cpp; A48 |
+
+A50 and A53 require GUI verification.
+
 A17 R6 tuning: directional light 1.6, sky 0.8, neutral ColorOffset 0.08, shadows still disabled and manual exposure retained. CPU alpha compositing was not chosen; visual contrast and gray background require GUI verification.
 
 R6-fix A23 fallback safety: preflight the actual `GEngine->BoneWeightMaterial` with the same conditional flags before calling `SetShowBoneWeight`. The probe found skeletal=True/morph=True/deformer=True but clothing=False/instanced=False. If that material is unsafe or not ready, leave the preview materials untouched and show colored lines with a status reason. A24 uses the public `ILODSyncInterface` contract for separate rendered/streamed LOD getters/setters; it does not call the component's private overrides directly. An already active global LOD override skips pinning because public rendered-LOD getters reflect the global value rather than the hidden component setting.

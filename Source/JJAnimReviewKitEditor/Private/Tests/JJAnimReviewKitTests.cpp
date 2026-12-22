@@ -387,7 +387,7 @@ bool FJJAnimReviewMarkdownBudgetTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Passed checks are summarized"), Small.Contains(TEXT("passed: 1")));
     const int32 CurrentSection = Small.Find(TEXT("## 이번 지적"));
     const int32 PreviousSection = Small.Find(TEXT("## 이전 지적(미해결)"));
-    const int32 PreviousNote = Small.Find(TEXT("[이전 버전에서 작성]"));
+    const int32 PreviousNote = Small.Find(TEXT("[take_1에서 작성]"));
     TestTrue(TEXT("Carried note is listed in the previous section"),
         CurrentSection != INDEX_NONE && PreviousSection > CurrentSection && PreviousNote > PreviousSection);
     TestTrue(TEXT("Nothing omitted for a small bundle"), Small.Contains(TEXT("Omitted: 0.")));

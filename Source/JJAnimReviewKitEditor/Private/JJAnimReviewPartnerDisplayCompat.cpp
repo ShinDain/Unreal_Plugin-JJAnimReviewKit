@@ -304,6 +304,7 @@ void SJJAnimReviewTargetPanel::PreserveScenePlacement(FJJReviewTargets& Draft, c
     auto* Preview = Mesh();
     if (!Preview)
     {
+        PlacementWarnings.Add(TEXT("장면 위치를 계산할 수 없어 기존 배치 값을 유지합니다."));
         return;
     }
     const auto Candidate = JJAnimReviewEngineCompat::ResolveTargets(Animation(), Draft, Preview->GetSkeletalMeshAsset(), &PartnerCache);
@@ -315,7 +316,7 @@ void SJJAnimReviewTargetPanel::PreserveScenePlacement(FJJReviewTargets& Draft, c
     FTransform NewBasis;
     if (!LiveFrame(Resolved, OldPose, OldFrame, OldBasis) || !LiveFrame(Candidate, NewPose, NewFrame, NewBasis))
     {
-        Notify(TEXT("장면 위치를 계산할 수 없어 기존 배치 값을 유지합니다."));
+        PlacementWarnings.Add(TEXT("장면 위치를 계산할 수 없어 기존 배치 값을 유지합니다."));
         return;
     }
     for (int32 Index = 0; Index < Draft.Boxes.Num(); ++Index)
@@ -332,7 +333,7 @@ void SJJAnimReviewTargetPanel::PreserveScenePlacement(FJJReviewTargets& Draft, c
             }
             else
             {
-                Notify(TEXT("육면체의 화면 위치를 계산할 수 없습니다."));
+                PlacementWarnings.Add(TEXT("육면체의 화면 위치를 계산할 수 없습니다."));
             }
         }
     }
@@ -354,7 +355,7 @@ void SJJAnimReviewTargetPanel::PreserveScenePlacement(FJJReviewTargets& Draft, c
         }
         else
         {
-            Notify(TEXT("상대의 화면 위치를 계산할 수 없습니다: ") + Partner.Name);
+            PlacementWarnings.Add(TEXT("상대의 화면 위치를 계산할 수 없습니다: ") + Partner.Name);
         }
     }
 }

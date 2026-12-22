@@ -2,6 +2,12 @@
 
 #include "JJAnimReviewTypes.h"
 
+struct FJJReviewNewImage
+{
+    FString SourcePath;
+    TArray64<uint8> Png;
+};
+
 struct FJJReviewBoneGroup
 {
     FString Name;
@@ -96,7 +102,10 @@ namespace JJAnimReviewNotes
     bool IsSafeImagePath(const FString& Path);
     TArray<FName> Targets(const FJJReviewAnnotation& Note);
     FString RangeText(const FJJReviewAnnotation& Note);
-    FString AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit = 160);
+    FString AuthoredTakeLabel(const FJJReviewAnnotation& Note, const FString& CurrentTake,
+        const TMap<FString, int32>& LastFrames);
+    void SplitPoseInstruction(const FString& Text, FString& Message, FString& Instruction);
+    FString AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit = 160, bool bMultiline = false);
     TArray<FString> GroupLegend(const TArray<FJJReviewAnnotation>& Notes);
     TArray<FString> UnreferencedImageFolders(const TArray<FString>& Folders, const TArray<FJJReviewBundle>& Remaining);
     FString InferSide(const TArray<FName>& Bones);

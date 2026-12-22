@@ -260,6 +260,64 @@ bool FJJAnimReviewStore::ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Erro
     return true;
 }
 
+bool FJJAnimReviewStore::ReadBrief(FJJReviewBrief& Brief, FString& Error) const
+{
+    const FString Path = AssetDirectory / TEXT("brief.json");
+    Brief = FJJReviewBrief();
+    Brief.Asset = CanonicalAsset;
+    if (!IFileManager::Get().FileExists(*Path) && !IFileManager::Get().DirectoryExists(*Path))
+    {
+        return true;
+    }
+    FString Json;
+    if (!FFileHelper::LoadFileToString(Json, *Path)
+        || !JJAnimReviewModel::FromJson(Json, Brief, Error)
+        || !JJAnimReviewModel::ValidateBrief(Brief, CanonicalAsset, Error))
+    {
+        Error = TEXT("Cannot read brief.json: ") + Path + TEXT(" ") + Error;
+        return false;
+    }
+    return true;
+}
+
+bool FJJAnimReviewStore::SaveBrief(const FJJReviewBrief& Brief, FString& Error) const
+{
+    using namespace JJAnimReviewStorePrivate;
+    if (!WriteLock || !JJAnimReviewModel::ValidateBrief(Brief, CanonicalAsset, Error))
+    {
+        return false;
+    }
+    FJJReviewBrief Existing;
+    if (!ReadBrief(Existing, Error))
+    {
+        return false;
+    }
+    const FString Path = AssetDirectory / TEXT("brief.json");
+    const FString Staged = Path + TEXT(".next");
+    FString Json;
+    // A51: same-directory atomic replacement, as for clip.json.
+    if (!JJAnimReviewModel::ToJson(Brief, Json) || !SaveText(Staged, Json)
+        || !MoveFileExW(*Staged, *Path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        Error = TEXT("Cannot save brief.json: ") + Path;
+        return false;
+    }
+    TArray<FString> Files;
+    IFileManager::Get().FindFiles(Files, *(AssetDirectory / TEXT("notes/brief/*")), true, false);
+    for (const FString& File : Files)
+    {
+        const FString Relative = TEXT("notes/brief/") + File;
+        if (!Brief.Images.Contains(Relative))
+        {
+            if (!IFileManager::Get().Delete(*(AssetDirectory / Relative), false, false, true))
+            {
+                Error = TEXT("클립 방향을 저장했지만 사용하지 않는 이미지 정리에 실패했습니다.");
+            }
+        }
+    }
+    return true;
+}
+
 bool FJJAnimReviewStore::ReadClip(FJJReviewClipInfo& Clip, FString& Error) const
 {
     const FString Path = AssetDirectory / TEXT("clip.json");
@@ -374,6 +432,62 @@ bool FJJAnimReviewStore::SaveTargets(const FJJReviewTargets& Targets, FString& E
     return true;
 }
 
+void FJJAnimReviewStore::ReadAnnotationFrames(const FJJReviewBundle& Bundle, TMap<FString, int32>& LastFrames,
+    const FJJReviewPoseData* CurrentPose) const
+{
+    LastFrames.Reset();
+    TSet<FString> Required;
+    Required.Add(Bundle.Take);
+    for (const auto& Note : Bundle.Annotations)
+    {
+        if (Note.Status == TEXT("open") && Note.AuthoredTake != Bundle.Take)
+        {
+            Required.Add(Note.AuthoredTake);
+        }
+    }
+    if (CurrentPose)
+    {
+        const auto Last = JJAnimReviewModel::LastFrame(CurrentPose->DurationSeconds, CurrentPose->RateNumerator, CurrentPose->RateDenominator);
+        if (Last.IsSet())
+        {
+            LastFrames.Add(Bundle.Take, Last.GetValue());
+        }
+        Required.Remove(Bundle.Take);
+    }
+    for (const FString& Take : Required)
+    {
+        int32 TakeNumber = 0;
+        if (!JJAnimReviewModel::ParseTakeName(Take, TakeNumber))
+        {
+            continue;
+        }
+        const FString Directory = GetTakeDirectory(Take);
+        if (!IsOwnedTake(Directory) || IFileManager::Get().FileExists(*(Directory / TEXT(".transaction"))))
+        {
+            continue;
+        }
+        TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*(Directory / TEXT("pose.json"))));
+        if (!Reader || Reader->TotalSize() <= 0)
+        {
+            continue;
+        }
+        uint8 Bytes[4096];
+        const int32 Size = int32(FMath::Min<int64>(Reader->TotalSize(), sizeof(Bytes)));
+        Reader->Serialize(Bytes, Size);
+        if (Reader->IsError())
+        {
+            continue;
+        }
+        const FUTF8ToTCHAR Converted(reinterpret_cast<const ANSICHAR*>(Bytes), Size);
+        const FString Prefix(Converted.Length(), Converted.Get());
+        const auto Last = JJAnimReviewModel::LastFrameFromPosePrefix(Prefix);
+        if (Last.IsSet())
+        {
+            LastFrames.Add(Take, Last.GetValue());
+        }
+    }
+}
+
 bool FJJAnimReviewStore::ReadPose(const FJJReviewBundle& Bundle, FJJReviewPoseData& Pose, FString& Error) const
 {
     FString Json;
@@ -428,9 +542,13 @@ bool FJJAnimReviewStore::Save(const FJJReviewBundle& Bundle, const FJJReviewPose
         Error = TEXT("Bundle serialization failed");
         return false;
     }
+    FJJReviewSummaryContext Context;
+    FString BriefError;
+    Context.bBriefReadFailed = !ReadBrief(Context.Brief, BriefError);
+    ReadAnnotationFrames(Bundle, Context.LastFrames, &Pose);
     const FString Texts[] =
     {
-        PoseJson, JJAnimReviewModel::MakeMarkdown(Bundle, TargetLine), ReviewJson
+        PoseJson, JJAnimReviewModel::MakeMarkdown(Bundle, TargetLine, Context), ReviewJson
     };
     const bool bExisting = IFileManager::Get().FileExists(*(Directory / TEXT("review.json")));
     if (!bExisting && !SaveText(Directory / TEXT(".uncommitted"), TEXT("new")))
@@ -527,7 +645,14 @@ FString FJJAnimReviewStore::GetImagePath(const FString& Relative) const
 
 bool FJJAnimReviewStore::ImportImage(FJJReviewAnnotation& Annotation, const FString& Source, FString& Error)
 {
-    FString Extension = FPaths::GetExtension(Source).ToLower();
+    FJJReviewNewImage Image;
+    Image.SourcePath = Source;
+    return ImportImage(Annotation, Image, Error);
+}
+
+bool FJJAnimReviewStore::ImportImage(FJJReviewAnnotation& Annotation, const FJJReviewNewImage& Source, FString& Error)
+{
+    FString Extension = Source.Png.IsEmpty() ? FPaths::GetExtension(Source.SourcePath).ToLower() : TEXT("png");
     if (Extension == TEXT("jpeg"))
     {
         Extension = TEXT("jpg");
@@ -536,12 +661,36 @@ bool FJJAnimReviewStore::ImportImage(FJJReviewAnnotation& Annotation, const FStr
         + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".") + Extension;
     const FString Destination = GetImagePath(Relative);
     if (bReadOnly || !WriteLock || Destination.IsEmpty() || (Extension != TEXT("png") && Extension != TEXT("jpg"))
-        || !IFileManager::Get().MakeDirectory(*FPaths::GetPath(Destination), true)
-        || IFileManager::Get().Copy(*Destination, *Source, false, false, false) != COPY_OK)
+        || !IFileManager::Get().MakeDirectory(*FPaths::GetPath(Destination), true))
     {
+        Error = TEXT("Cannot copy PNG/JPG annotation attachment.");
+        return false;
+    }
+    const bool bSaved = Source.Png.IsEmpty()
+        ? IFileManager::Get().Copy(*Destination, *Source.SourcePath, false, false, false) == COPY_OK
+        : FFileHelper::SaveArrayToFile(Source.Png, *Destination);
+    if (!bSaved)
+    {
+        IFileManager::Get().Delete(*Destination, false, false, true);
         Error = TEXT("Cannot copy PNG/JPG annotation attachment.");
         return false;
     }
     Annotation.Images.Add(Relative);
     return true;
+}
+
+void FJJAnimReviewStore::RemoveImportedImages(const TArray<FString>& Images) const
+{
+    if (!WriteLock || bReadOnly)
+    {
+        return;
+    }
+    for (const FString& Image : Images)
+    {
+        const FString Path = GetImagePath(Image);
+        if (!Path.IsEmpty())
+        {
+            IFileManager::Get().Delete(*Path, false, false, true);
+        }
+    }
 }

@@ -110,16 +110,26 @@ void SJJAnimReviewTargetPanel::ChangePartner(const TFunction<void(FJJReviewPartn
             return &Other != &Partner && Other.Align == TEXT("attach_me");
         }))
         {
+            PlacementWarnings.Reset();
             Notify(TEXT("나를 붙이는 상대는 하나만 지정할 수 있습니다."));
             RebuildRows();
             return;
         }
-        const auto Sockets = Partner.Align == TEXT("attach_to_me") ? SocketNames(FString()) : PartnerSockets(Resolved.Partners[SelectedPartner]);
+        TArray<FString> Sockets;
+        if (Partner.Align == TEXT("attach_to_me"))
+        {
+            Sockets = SocketNames(FString());
+        }
+        else if (Resolved.Partners.IsValidIndex(SelectedPartner))
+        {
+            Sockets = PartnerSockets(Resolved.Partners[SelectedPartner]);
+        }
         if (Partner.Socket.IsNone() || (Partner.Align != State->Targets.Partners[SelectedPartner].Align
             && !Sockets.Contains(Partner.Socket.ToString())))
         {
             if (Sockets.IsEmpty())
             {
+                PlacementWarnings.Reset();
                 Notify(TEXT("부착할 소켓 또는 본이 없습니다."));
                 RebuildRows();
                 return;
@@ -141,7 +151,7 @@ void SJJAnimReviewTargetPanel::ChangePartner(const TFunction<void(FJJReviewPartn
         }
         else
         {
-            Notify(TEXT("상대의 화면 위치를 계산할 수 없어 기존 배치 값을 유지합니다."));
+            PlacementWarnings.Add(TEXT("상대의 화면 위치를 계산할 수 없어 기존 배치 값을 유지합니다."));
         }
     }
     Edit([&](FJJReviewTargets& Next)
@@ -183,6 +193,7 @@ void SJJAnimReviewTargetPanel::AddPartner(bool bDuplicate)
         const double Yaw = GetForwardYaw ? GetForwardYaw() : 90.0;
         Partner.LocationCm = JJAnimReviewTargets::Vector(FRotator(0, Yaw, 0).Vector() * 100);
         Partner.RotationDegrees.Z = 180;
+        PlaceInFrontOfMe(Partner.LocationCm, Partner.RotationDegrees);
     }
     Edit([&](FJJReviewTargets& Next)
     {

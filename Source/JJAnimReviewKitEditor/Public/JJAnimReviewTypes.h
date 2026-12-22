@@ -214,6 +214,24 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewSkippedCheck
 };
 
 USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewBrief
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    int32 SchemaVersion = 1;
+
+    UPROPERTY()
+    FString Asset;
+
+    UPROPERTY()
+    FString Text;
+
+    UPROPERTY()
+    TArray<FString> Images;
+};
+
+USTRUCT()
 struct JJANIMREVIEWKITEDITOR_API FJJReviewClipInfo
 {
     GENERATED_BODY()

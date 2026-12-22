@@ -154,6 +154,7 @@ void SJJAnimReviewTargetPanel::Close()
     }
     StopMode();
     FlushSave();
+    PlacementWarnings.Reset();
     ResetDrawing();
     if (const auto Preview = BoundScene.Pin())
     {
@@ -232,6 +233,7 @@ void SJJAnimReviewTargetPanel::Reload(bool bExplicit)
         SaveHandle.Reset();
     }
     bSavePending = false;
+    PlacementWarnings.Reset();
     ResetDrawing();
     State.Reset(NewObject<UJJReviewTargetState>(GetTransientPackage(), NAME_None, RF_Transient | RF_Transactional));
     CachedPose = FJJReviewPoseData();
@@ -370,23 +372,32 @@ void SJJAnimReviewTargetPanel::FlushSave()
     }
     if (!bSavePending || bDragging || !bLoaded || !State.IsValid())
     {
+        PlacementWarnings.Reset();
         return;
     }
     bSavePending = false;
     if (JJAnimReviewTargets::Equal(Saved, State->Targets))
     {
+        PlacementWarnings.Reset();
         return;
     }
     FString Error;
+    FString Message;
     if (JJAnimReviewService::SaveTargets(State->Targets.Asset, Saved, State->Targets, Error))
     {
         Saved = State->Targets;
-        Notify(TEXT("대상 배치를 저장했습니다."));
+        Message = TEXT("대상 배치를 저장했습니다.");
     }
     else
     {
-        Notify(TEXT("대상 저장 실패: ") + Error);
+        Message = TEXT("대상 저장 실패: ") + Error;
     }
+    for (const FString& Warning : PlacementWarnings)
+    {
+        Message += TEXT("\n") + Warning;
+    }
+    PlacementWarnings.Reset();
+    Notify(Message);
 }
 
 void SJJAnimReviewTargetPanel::PostUndo(bool bSuccess)
@@ -431,10 +442,15 @@ void SJJAnimReviewTargetPanel::Changed()
     ScheduleSave();
 }
 
-bool SJJAnimReviewTargetPanel::Edit(const TFunction<void(FJJReviewTargets&)>& Operation)
+bool SJJAnimReviewTargetPanel::Edit(const TFunction<void(FJJReviewTargets&)>& Operation, bool* bUnchanged)
 {
+    if (bUnchanged)
+    {
+        *bUnchanged = false;
+    }
     if (!bLoaded || bDragging || !State.IsValid())
     {
+        PlacementWarnings.Reset();
         return false;
     }
     FJJReviewTargets Next = State->Targets;
@@ -442,12 +458,18 @@ bool SJJAnimReviewTargetPanel::Edit(const TFunction<void(FJJReviewTargets&)>& Op
     FString Error;
     if (!JJAnimReviewTargets::ValidateTargets(Next, Next.Asset, Error))
     {
+        PlacementWarnings.Reset();
         Notify(Error);
         RebuildRows();
         return false;
     }
     if (JJAnimReviewTargets::Equal(Next, State->Targets))
     {
+        PlacementWarnings.Reset();
+        if (bUnchanged)
+        {
+            *bUnchanged = true;
+        }
         return false;
     }
     const FScopedTransaction Transaction(FText::FromString(TEXT("상호작용 대상 수정")));
@@ -880,6 +902,32 @@ FString SJJAnimReviewTargetPanel::UniqueName(const FString& Base) const
     return Name;
 }
 
+// A53: preserve a component-relative initial placement in the attach_me scene basis.
+void SJJAnimReviewTargetPanel::PlaceInFrontOfMe(FJJReviewVector& Location, FJJReviewVector& Rotation) const
+{
+    const auto* Preview = Mesh();
+    if (!Preview || !State->Targets.Partners.ContainsByPredicate([](const FJJReviewPartner& Partner)
+    {
+        return Partner.Align == TEXT("attach_me");
+    }))
+    {
+        return;
+    }
+    FJJReviewPoseData Pose;
+    FJJReviewSceneFrame Frame;
+    FTransform Basis;
+    if (LiveFrame(Resolved, Pose, Frame, Basis))
+    {
+        FTransform Component = Preview->GetComponentTransform();
+        Component.SetScale3D(FVector::OneVector);
+        const FTransform World = JJAnimReviewTargets::Offset(Location, Rotation) * Component;
+        const FTransform Local = World.GetRelativeTransform(Basis);
+        const FRotator Angles = Local.Rotator();
+        Location = JJAnimReviewTargets::Vector(Local.GetLocation());
+        Rotation = JJAnimReviewTargets::Vector(FVector(Angles.Roll, Angles.Pitch, Angles.Yaw));
+    }
+}
+
 void SJJAnimReviewTargetPanel::AddBox(bool bDuplicate)
 {
     if (!bLoaded || (bDuplicate && !SelectedBox()))
@@ -898,6 +946,7 @@ void SJJAnimReviewTargetPanel::AddBox(bool bDuplicate)
         Box.SizeCm = JJAnimReviewTargets::Vector(FVector(50));
         const FVector Front = FRotator(0, GetForwardYaw ? GetForwardYaw() : 90.0, 0).Vector() * 80.0;
         Box.LocationCm = JJAnimReviewTargets::Vector(Front + FVector(0, 0, 25));
+        PlaceInFrontOfMe(Box.LocationCm, Box.RotationDegrees);
     }
     PendingAnchorWorld.Reset();
     Edit([&](FJJReviewTargets& Next)
@@ -994,6 +1043,7 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
     {
         PendingAnchorWorld.Reset();
     }
+    bool bUnchanged = false;
     const bool bEdited = Edit([&](FJJReviewTargets& Next)
     {
         auto& Box = Next.Boxes[Selected];
@@ -1002,7 +1052,7 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
         {
             JJAnimReviewTargetPanelCompatPrivate::SetOffset(Box, World, NewAnchor);
         }
-    });
+    }, &bUnchanged);
     if (!bEdited)
     {
         RebuildRows();
@@ -1010,7 +1060,17 @@ void SJJAnimReviewTargetPanel::ChangeAnchor(const FJJReviewAnchor& Anchor)
 
     if (!bHasAnchor)
     {
-        Notify(ResolvedBox.Error);
+        const FString Warning = ResolvedBox.Error.IsEmpty()
+            ? TEXT("새 기준의 화면 위치를 계산할 수 없어 기존 배치 값을 유지합니다.")
+            : ResolvedBox.Error;
+        if (bEdited)
+        {
+            PlacementWarnings.Add(Warning);
+        }
+        else if (bUnchanged)
+        {
+            Notify(Warning);
+        }
     }
 }
 
@@ -1324,14 +1384,24 @@ void SJJAnimReviewTargetPanel::RebuildRows()
             {
                 Anchor = FJJReviewAnchor();
                 Anchor.Kind = TEXT("partner");
-                Anchor.Partner = State->Targets.Partners[0].Name;
-                const auto Sockets = PartnerSockets(Resolved.Partners[0]);
-                if (Sockets.IsEmpty())
+                for (const auto& Partner : Resolved.Partners)
+                {
+                    const auto Sockets = PartnerSockets(Partner);
+                    if (!Sockets.IsEmpty() && (Anchor.Socket.IsNone() || Partner.Error.IsEmpty()))
+                    {
+                        Anchor.Partner = Partner.Partner.Name;
+                        Anchor.Socket = FName(*Sockets[0]);
+                        if (Partner.Error.IsEmpty())
+                        {
+                            break;
+                        }
+                    }
+                }
+                if (Anchor.Socket.IsNone())
                 {
                     Notify(TEXT("상대의 소켓 또는 본을 찾을 수 없습니다."));
                     return;
                 }
-                Anchor.Socket = FName(*Sockets[0]);
             }
             else
             {

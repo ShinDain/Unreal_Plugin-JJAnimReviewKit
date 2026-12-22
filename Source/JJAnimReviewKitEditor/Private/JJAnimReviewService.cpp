@@ -126,6 +126,88 @@ namespace JJAnimReviewServicePrivate
     }
 }
 
+bool JJAnimReviewService::ReadBrief(const FString& Asset, FJJReviewBrief& Brief, FString& Error)
+{
+    if (!IsInGameThread())
+    {
+        Error = TEXT("Game thread required");
+        return false;
+    }
+    FString Canonical;
+    FString Root;
+    FJJAnimReviewStore Store;
+    return JJAnimReviewEngineCompat::NormalizeAssetPath(Asset, Canonical, Error)
+        && FJJAnimReviewStore::ResolveOutputRoot(TEXT(""), Root, Error)
+        && Store.OpenReadOnly(Root, Canonical, Error) && Store.ReadBrief(Brief, Error);
+}
+
+bool JJAnimReviewService::SaveBrief(const FString& Asset, const FJJReviewBrief& Expected, const FJJReviewBrief& Brief,
+    const TArray<FJJReviewNewImage>& NewImages, FString& Error)
+{
+    if (!IsInGameThread())
+    {
+        Error = TEXT("Game thread required");
+        return false;
+    }
+    FString Canonical;
+    FString Root;
+    FJJAnimReviewStore Store;
+    FJJReviewBrief Existing;
+    if (!JJAnimReviewEngineCompat::NormalizeAssetPath(Asset, Canonical, Error)
+        || !JJAnimReviewModel::ValidateBrief(Brief, Canonical, Error)
+        || !FJJAnimReviewStore::ResolveOutputRoot(TEXT(""), Root, Error)
+        || !Store.Open(Root, Canonical, Error) || !Store.ReadBrief(Existing, Error))
+    {
+        return false;
+    }
+    if (!JJAnimReviewModel::EqualBrief(Existing, Expected))
+    {
+        Error = TEXT("클립 방향 파일이 변경되었습니다. 새로고침하세요.");
+        return false;
+    }
+    FJJReviewAnnotation Attachments;
+    Attachments.AnnotationId = TEXT("brief");
+    TArray<FString> Imported;
+    for (const auto& Image : NewImages)
+    {
+        if (!Store.ImportImage(Attachments, Image, Error))
+        {
+            Store.RemoveImportedImages(Imported);
+            return false;
+        }
+        Imported.Add(Attachments.Images.Last());
+    }
+    FJJReviewBrief Next = Brief;
+    Next.Images.Append(Imported);
+    if (!Store.SaveBrief(Next, Error))
+    {
+        Store.RemoveImportedImages(Imported);
+        return false;
+    }
+    TArray<FJJReviewBundle> Takes;
+    FString SummaryError;
+    bool bSummarySaved = Store.ReadTakes(Takes, SummaryError);
+    if (bSummarySaved && !Takes.IsEmpty())
+    {
+        const auto& Latest = Takes.Last();
+        FJJReviewPoseData Pose;
+        FJJReviewTargets Snapshot;
+        FString SnapshotError;
+        const FString TargetLine = Store.ReadTargets(Snapshot, SnapshotError, Latest.Take)
+            ? JJAnimReviewTargets::TargetLine(Snapshot) : TEXT("대상: 사본을 읽을 수 없음");
+        bSummarySaved = Store.ReadPose(Latest, Pose, SummaryError) && Store.Save(Latest, Pose, SummaryError, TargetLine);
+    }
+    if (!bSummarySaved)
+    {
+        if (!Error.IsEmpty())
+        {
+            Error += TEXT("\n");
+        }
+        Error += TEXT("요약은 다음 리뷰 때 갱신됩니다.");
+    }
+    return true;
+}
+
 bool JJAnimReviewService::ReadTargets(const FString& Asset, FJJReviewTargets& Targets, FString& Error)
 {
     if (!IsInGameThread())
@@ -229,11 +311,22 @@ bool JJAnimReviewService::ReadTakePose(const FString& Asset, const FString& Take
 bool JJAnimReviewService::EditAnnotation(const FString& Asset, const FString& ExpectedContentId,
     FJJReviewAnnotation Annotation, const FString& Operation, FString& Error)
 {
-    return EditAnnotationWithImage(Asset, ExpectedContentId, MoveTemp(Annotation), Operation, TEXT(""), Error);
+    return EditAnnotationWithImages(Asset, ExpectedContentId, MoveTemp(Annotation), Operation, {}, Error);
 }
 
 bool JJAnimReviewService::EditAnnotationWithImage(const FString& Asset, const FString& ExpectedContentId,
     FJJReviewAnnotation Annotation, const FString& Operation, const FString& SourceImage, FString& Error)
+{
+    TArray<FJJReviewNewImage> Images;
+    if (!SourceImage.IsEmpty())
+    {
+        Images.AddDefaulted_GetRef().SourcePath = SourceImage;
+    }
+    return EditAnnotationWithImages(Asset, ExpectedContentId, MoveTemp(Annotation), Operation, Images, Error);
+}
+
+bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const FString& ExpectedContentId,
+    FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images, FString& Error)
 {
     if (!IsInGameThread())
     {
@@ -307,14 +400,24 @@ bool JJAnimReviewService::EditAnnotationWithImage(const FString& Asset, const FS
     {
         return false;
     }
-    if (!SourceImage.IsEmpty())
+    TArray<FString> Imported;
+    if (!Images.IsEmpty())
     {
         const int32 ImageIndex = Operation == TEXT("add") ? Bundle.Annotations.Num() - 1 : EditedIndex;
-        if ((Operation != TEXT("add") && Operation != TEXT("update"))
-            || !Bundle.Annotations.IsValidIndex(ImageIndex)
-            || !Store.ImportImage(Bundle.Annotations[ImageIndex], SourceImage, Error))
+        if (!bWriteContent || !Bundle.Annotations.IsValidIndex(ImageIndex))
         {
+            Error = TEXT("Invalid annotation image operation.");
             return false;
+        }
+        for (const FJJReviewNewImage& Image : Images)
+        {
+            auto& Note = Bundle.Annotations[ImageIndex];
+            if (!Store.ImportImage(Note, Image, Error))
+            {
+                Store.RemoveImportedImages(Imported);
+                return false;
+            }
+            Imported.Add(Note.Images.Last());
         }
     }
     Bundle.UpdatedUtc = FDateTime::UtcNow().ToIso8601();
@@ -324,6 +427,7 @@ bool JJAnimReviewService::EditAnnotationWithImage(const FString& Asset, const FS
         ? JJAnimReviewTargets::TargetLine(Snapshot) : TEXT("대상: 사본을 읽을 수 없음");
     if (!Store.Save(Bundle, Pose, Error, TargetLine))
     {
+        Store.RemoveImportedImages(Imported);
         return false;
     }
     Takes.Last() = Bundle;

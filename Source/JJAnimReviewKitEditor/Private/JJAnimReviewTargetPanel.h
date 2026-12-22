@@ -94,7 +94,9 @@ private:
     FJJReviewBox* SelectedBox();
     FJJReviewAnchor DisplayedAnchor();
     FString UniqueName(const FString& Base) const;
-    bool Edit(const TFunction<void(FJJReviewTargets&)>& Operation);
+    bool Edit(const TFunction<void(FJJReviewTargets&)>& Operation, bool* bUnchanged = nullptr);
+    void PlaceInFrontOfMe(FJJReviewVector& Location, FJJReviewVector& Rotation) const;
+    TArray<FString> PlacementWarnings;
     void AddBox(bool bDuplicate);
     void RemoveBox();
     void ChangeAnchor(const FJJReviewAnchor& Anchor);

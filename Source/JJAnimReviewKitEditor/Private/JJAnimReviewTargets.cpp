@@ -444,16 +444,23 @@ TArray<FJJReviewCheckResult> JJAnimReviewTargets::Evaluate(const FJJReviewResolv
     });
     for (const auto& Partner : Targets.Partners)
     {
-        const bool bUsed = Targets.DistanceRules.ContainsByPredicate([&](const FJJReviewDistanceRule& Rule)
+        const bool bUsed = (!bSkipDistance && Targets.DistanceRules.ContainsByPredicate([&](const FJJReviewDistanceRule& Rule)
         {
             return Rule.Partner == Partner.Partner.Name;
-        }) || Targets.Rules.ContainsByPredicate([&](const FJJReviewBoxRule& Rule)
+        })) || Targets.Rules.ContainsByPredicate([&](const FJJReviewBoxRule& Rule)
         {
+            if (Skips.ContainsByPredicate([&](const FJJReviewSkippedCheck& Skip)
+            {
+                return Skip.Check == JJAnimReviewTargetsPrivate::CheckName(Rule);
+            }))
+            {
+                return false;
+            }
             return Partner.Partner.Align == TEXT("attach_me") || Targets.Boxes.ContainsByPredicate([&](const FJJReviewResolvedBox& Box)
             {
                 return Box.Box.Name == Rule.Box && Box.Box.Anchor.Partner == Partner.Partner.Name;
             });
-        }) || (Partner.Partner.Align == TEXT("attach_me") && !Targets.DistanceRules.IsEmpty());
+        }) || (!bSkipDistance && Partner.Partner.Align == TEXT("attach_me") && !Targets.DistanceRules.IsEmpty());
         if (!bUsed && !Partner.Error.IsEmpty())
         {
             Warnings.Add(Partner.Partner.Name + TEXT(": ") + Partner.Error);

@@ -6,8 +6,9 @@
 #include "JJAnimReviewTargetPanel.h"
 #include "JJAnimReviewStore.h"
 #include "JJAnimReviewNotes.h"
-#include "DesktopPlatformModule.h"
-#include "IDesktopPlatform.h"
+#include "JJAnimReviewModel.h"
+#include "JJAnimReviewNoteInput.h"
+#include "Widgets/Layout/SExpandableArea.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
@@ -66,6 +67,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             {
                 Directions.Add(MakeShared<FString>(Axis));
             }
+            Amounts.Add(MakeShared<FString>(TEXT("")));
             Amounts.Add(MakeShared<FString>(TEXT("little")));
             Amounts.Add(MakeShared<FString>(TEXT("much")));
             ChildSlot
@@ -169,6 +171,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 [
                     SNew(SSeparator)
                 ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    BuildBrief()
+                ]
                 + SVerticalBox::Slot().FillHeight(1)
                 [
                     SAssignNew(Rows, SScrollBox)
@@ -179,19 +185,11 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
-                    SAssignNew(Text, SEditableTextBox).HintText(FText::FromString(TEXT("주석 텍스트")))
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().FillWidth(1)
-                    [
-                        SAssignNew(Direction, STextComboBox).OptionsSource(&Directions).InitiallySelectedItem(Directions[0])
-                    ]
-                    + SHorizontalBox::Slot().FillWidth(1)
-                    [
-                        SAssignNew(Amount, STextComboBox).OptionsSource(&Amounts).InitiallySelectedItem(Amounts[0])
-                    ]
+                    SAssignNew(Text, SJJAnimReviewNoteInput).HintText(FText::FromString(TEXT("주석 텍스트")))
+                    .Status([this](const FString& Message)
+                    {
+                        Status->SetText(FText::FromString(Message));
+                    })
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
@@ -216,37 +214,53 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                             return FReply::Handled();
                         })
                     ]
-                    + SHorizontalBox::Slot().AutoWidth()
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SExpandableArea).InitiallyCollapsed(true)
+                    .HeaderContent()
                     [
-                        SNew(SButton).Text(FText::FromString(TEXT("포즈 지시 저장"))).OnClicked_Lambda([this]()
-                        {
-                            Write(TEXT("add"), true);
-                            return FReply::Handled();
-                        })
+                        SNew(STextBlock).Text(FText::FromString(TEXT("고급")))
                     ]
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SButton).Text(FText::FromString(TEXT("본 수정 초기화"))).OnClicked_Lambda([this]()
-                    {
-                        const auto Scene = GetScene();
-                        FString Message;
-                        if (JJAnimReviewEngineCompat::ResetPreviewBones(
-                            Scene ? Scene->GetPreviewMeshComponent() : nullptr, Message))
-                        {
-                            Scene->InvalidateViews();
-                        }
-                        Status->SetText(FText::FromString(Message));
-                        return FReply::Handled();
-                    })
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SButton).Text(FText::FromString(TEXT("선택 주석에 PNG/JPG 첨부"))).OnClicked_Lambda([this]()
-                    {
-                        AttachImage();
-                        return FReply::Handled();
-                    })
+                    .BodyContent()
+                    [
+                        SNew(SVerticalBox)
+                        + SVerticalBox::Slot().AutoHeight()
+                        [
+                            SNew(SHorizontalBox)
+                            + SHorizontalBox::Slot().FillWidth(1)
+                            [
+                                SAssignNew(Direction, STextComboBox).OptionsSource(&Directions).InitiallySelectedItem(Directions[0])
+                            ]
+                            + SHorizontalBox::Slot().FillWidth(1)
+                            [
+                                SAssignNew(Amount, STextComboBox).OptionsSource(&Amounts).InitiallySelectedItem(Amounts[0])
+                            ]
+                        ]
+                        + SVerticalBox::Slot().AutoHeight()
+                        [
+                            SNew(SButton).Text(FText::FromString(TEXT("포즈 지시 저장"))).OnClicked_Lambda([this]()
+                            {
+                                Write(TEXT("add"), true);
+                                return FReply::Handled();
+                            })
+                        ]
+                        + SVerticalBox::Slot().AutoHeight()
+                        [
+                            SNew(SButton).Text(FText::FromString(TEXT("본 수정 초기화"))).OnClicked_Lambda([this]()
+                            {
+                                const auto Scene = GetScene();
+                                FString Message;
+                                if (JJAnimReviewEngineCompat::ResetPreviewBones(
+                                    Scene ? Scene->GetPreviewMeshComponent() : nullptr, Message))
+                                {
+                                    Scene->InvalidateViews();
+                                }
+                                Status->SetText(FText::FromString(Message));
+                                return FReply::Handled();
+                            })
+                        ]
+                    ]
                 ]
                 + SVerticalBox::Slot().AutoHeight().MaxHeight(120)
                 [
@@ -557,8 +571,6 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             RestoreWeight();
             StopDrawing();
             SelectedBones.Reset();
-            StartFrame = INDEX_NONE;
-            FinishFrame = INDEX_NONE;
             Refresh();
             if (TargetPanel.IsValid())
             {
@@ -746,27 +758,164 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             Status->SetText(FText::FromString(TEXT("숨긴 기본 그룹을 복원했습니다.")));
         }
 
-        void AttachImage()
+        TSharedRef<SWidget> BuildBrief()
         {
-            if (Selected.AnnotationId.IsEmpty())
+            return SNew(SExpandableArea).InitiallyCollapsed(false)
+                .HeaderContent()
+                [
+                    SNew(STextBlock).Text(FText::FromString(TEXT("클립 전체 방향")))
+                ]
+                .BodyContent()
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SAssignNew(BriefInput, SJJAnimReviewNoteInput).HintText(FText::FromString(TEXT("클립 전체에 적용할 방향 (최대 800자)")))
+                        .Status([this](const FString& Message)
+                        {
+                            Status->SetText(FText::FromString(Message));
+                        })
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().MaxHeight(100)
+                    [
+                        SAssignNew(BriefAttachments, SScrollBox)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("방향 저장"))).OnClicked_Lambda([this]()
+                        {
+                            SaveBrief(FString());
+                            return FReply::Handled();
+                        })
+                    ]
+                ];
+        }
+
+        void RefreshBrief()
+        {
+            const bool bChanged = BriefAsset != Asset;
+            if (bChanged)
             {
-                Status->SetText(FText::FromString(TEXT("이미지를 붙일 주석을 선택하세요.")));
+                BriefAsset = Asset;
+                BriefExpected = FJJReviewBrief();
+                BriefInput->SetText(FText::GetEmpty());
+                BriefInput->ClearImages();
+            }
+            const bool bDirty = !bChanged && (!BriefInput->GetText().ToString().Equals(BriefExpected.Text, ESearchCase::CaseSensitive)
+                || !BriefInput->GetImages().IsEmpty());
+            FJJReviewBrief Read;
+            FString Error;
+            bBriefLoaded = !Asset.IsEmpty() && JJAnimReviewService::ReadBrief(Asset, Read, Error);
+            if (bBriefLoaded)
+            {
+                BriefExpected = MoveTemp(Read);
+                if (!bDirty)
+                {
+                    BriefInput->SetText(FText::FromString(BriefExpected.Text));
+                }
+            }
+            else if (!Error.IsEmpty())
+            {
+                Status->SetText(FText::FromString(Error));
+            }
+            ShowBriefAttachments();
+        }
+
+        void OpenImage(const FString& Image)
+        {
+            FString Root;
+            FString Error;
+            FJJAnimReviewStore Store;
+            if (FJJAnimReviewStore::ResolveOutputRoot(TEXT(""), Root, Error) && Store.OpenReadOnly(Root, Asset, Error))
+            {
+                const FString Path = Store.GetImagePath(Image);
+                if (!Path.IsEmpty())
+                {
+                    FPlatformProcess::LaunchFileInDefaultExternalApplication(*Path);
+                }
+            }
+        }
+
+        void ShowBriefAttachments()
+        {
+            BriefAttachments->ClearChildren();
+            if (!bBriefLoaded)
+            {
                 return;
             }
-            TArray<FString> Files;
-            auto* Desktop = FDesktopPlatformModule::Get();
-            if (!Desktop || !Desktop->OpenFileDialog(nullptr, TEXT("주석 이미지"), TEXT(""), TEXT(""),
-                TEXT("PNG/JPG|*.png;*.jpg;*.jpeg"), EFileDialogFlags::None, Files) || Files.IsEmpty())
+            for (const FString& Image : BriefExpected.Images)
             {
+                BriefAttachments->AddSlot()
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1)
+                    [
+                        SNew(SButton).Text(FText::FromString(Image)).OnClicked_Lambda([this, Image]()
+                        {
+                            OpenImage(Image);
+                            return FReply::Handled();
+                        })
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("첨부 해제"))).OnClicked_Lambda([this, Image]()
+                        {
+                            SaveBrief(Image);
+                            return FReply::Handled();
+                        })
+                    ]
+                ];
+            }
+        }
+
+        void SaveBrief(const FString& RemoveImage)
+        {
+            const UAnimSequence* Anim = Animation();
+            if (!bBriefLoaded || !Anim || Anim->GetPathName() != BriefAsset)
+            {
+                Status->SetText(FText::FromString(TEXT("클립 방향을 새로고침하세요.")));
                 return;
+            }
+            FJJReviewBrief Next = BriefExpected;
+            const bool bRemove = !RemoveImage.IsEmpty();
+            const TArray<FJJReviewNewImage> NoImages;
+            if (bRemove)
+            {
+                Next.Images.Remove(RemoveImage);
+            }
+            else
+            {
+                Next.Text = BriefInput->GetText().ToString();
             }
             FString Error;
-            if (!JJAnimReviewService::EditAnnotationWithImage(Asset, Bundle.ContentId, Selected, TEXT("update"), Files[0], Error))
+            if (!JJAnimReviewService::SaveBrief(BriefAsset, BriefExpected, Next,
+                bRemove ? NoImages : BriefInput->GetImages(), Error))
             {
                 Status->SetText(FText::FromString(Error));
                 return;
             }
-            Refresh();
+            if (!bRemove)
+            {
+                BriefInput->ClearImages();
+                BriefExpected.Text = Next.Text;
+            }
+            RefreshBrief();
+            if (bBriefLoaded)
+            {
+                Status->SetText(FText::FromString(Error.IsEmpty() ? TEXT("클립 방향을 저장했습니다.") : Error));
+            }
+        }
+
+        void ResetInput()
+        {
+            Text->SetText(FText::GetEmpty());
+            Text->ClearImages();
+            Direction->SetSelectedItem(Directions[0]);
+            Amount->SetSelectedItem(Amounts[0]);
+            StartFrame = INDEX_NONE;
+            FinishFrame = INDEX_NONE;
+            bRangeFromSelection = false;
+            Selected = FJJReviewAnnotation();
         }
 
         void ShowAttachments()
@@ -781,17 +930,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     [
                         SNew(SButton).Text(FText::FromString(Image)).OnClicked_Lambda([this, Image]()
                         {
-                            FString Root;
-                            FString Error;
-                            FJJAnimReviewStore Store;
-                            if (FJJAnimReviewStore::ResolveOutputRoot(TEXT(""), Root, Error) && Store.OpenReadOnly(Root, Asset, Error))
-                            {
-                                const FString Path = Store.GetImagePath(Image);
-                                if (!Path.IsEmpty())
-                                {
-                                    FPlatformProcess::LaunchFileInDefaultExternalApplication(*Path);
-                                }
-                            }
+                            OpenImage(Image);
                             return FReply::Handled();
                         })
                     ]
@@ -800,11 +939,15 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                         SNew(SButton).Text(FText::FromString(TEXT("첨부 해제"))).OnClicked_Lambda([this, Image]()
                         {
                             auto Note = Selected;
+                            const int32 Index = Bundle.Annotations.IndexOfByPredicate([&](const FJJReviewAnnotation& Item)
+                            {
+                                return Item.AnnotationId == Note.AnnotationId;
+                            });
                             Note.Images.Remove(Image);
                             FString Error;
                             if (JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Note, TEXT("update"), Error))
                             {
-                                Refresh();
+                                Refresh(Index);
                             }
                             else
                             {
@@ -1087,21 +1230,25 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             return Scene ? Cast<UAnimSequence>(Scene->GetPreviewAnimationAsset()) : nullptr;
         }
 
-        void Refresh()
+        void Refresh(int32 AttachmentIndex = INDEX_NONE)
         {
             const FString WeightGroup = bPaintSelection && ChosenGroup.IsValid() ? *ChosenGroup : FString();
             const FString PreviousAsset = Asset;
+            UAnimSequence* Anim = Animation();
+            Asset = Anim ? Anim->GetPathName() : FString();
+            if (Asset != PreviousAsset)
+            {
+                ResetInput();
+                AttachmentIndex = INDEX_NONE;
+            }
+            const FString SelectedId = Selected.AnnotationId;
             bRefreshing = true;
-            StartFrame = INDEX_NONE;
-            FinishFrame = INDEX_NONE;
-            bRangeFromSelection = false;
             RestoreWeight();
             StopDrawing();
             Rows->ClearChildren();
             Attachments->ClearChildren();
             Selected = FJJReviewAnnotation();
             LoadGroups();
-            UAnimSequence* Anim = Animation();
             FString Error;
             if (!Anim || !JJAnimReviewService::ReadLatest(Anim->GetPathName(), Bundle, Takes, Error))
             {
@@ -1110,11 +1257,31 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 Status->SetText(FText::FromString(Error.IsEmpty() ? TEXT("Open an AnimSequence.") : Error));
                 bRefreshing = false;
                 LoadGhost();
+                RefreshBrief();
                 return;
             }
-            Asset = Anim->GetPathName();
             bLoaded = true;
-            Selected = FJJReviewAnnotation();
+            const auto* Restored = Bundle.Annotations.FindByPredicate([&](const FJJReviewAnnotation& Note)
+            {
+                return Note.AnnotationId == SelectedId;
+            });
+            if (Restored)
+            {
+                Selected = *Restored;
+            }
+            else if (Bundle.Annotations.IsValidIndex(AttachmentIndex))
+            {
+                Selected = Bundle.Annotations[AttachmentIndex];
+            }
+            ShowAttachments();
+            LastFrames.Reset();
+            FString Root;
+            FJJAnimReviewStore Store;
+            FString FrameError;
+            if (FJJAnimReviewStore::ResolveOutputRoot(TEXT(""), Root, FrameError) && Store.OpenReadOnly(Root, Asset, FrameError))
+            {
+                Store.ReadAnnotationFrames(Bundle, LastFrames);
+            }
             Status->SetText(FText::FromString(Bundle.Take));
 
             // Ghost candidates: every retained take except the latest, newest first.
@@ -1135,8 +1302,11 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
 
             for (const FJJReviewAnnotation& Item : Bundle.Annotations)
             {
-                const FString Label = FString::Printf(TEXT("%s [%s]%s"), *JJAnimReviewNotes::AnnotationLine(Item), *Item.Status,
-                    Item.bFromPreviousVersion ? TEXT(" 이전 버전에서 작성") : TEXT(""));
+                FString Label = FString::Printf(TEXT("%s [%s]"), *JJAnimReviewNotes::AnnotationLine(Item, MAX_int32, true), *Item.Status);
+                if (Item.AuthoredTake != Bundle.Take || Item.bFromPreviousVersion)
+                {
+                    Label += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Item, Bundle.Take, LastFrames);
+                }
                 Rows->AddSlot()
                 [
                     SNew(SHorizontalBox)
@@ -1146,7 +1316,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     ]
                     + SHorizontalBox::Slot().FillWidth(1)
                     [
-                        SNew(SButton).Text(FText::FromString(Label))
+                        SNew(SButton)
                         .ButtonColorAndOpacity_Lambda([this, Item]()
                         {
                             return Item.AnnotationId == Selected.AnnotationId
@@ -1156,14 +1326,16 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                             Select(Item);
                             return FReply::Handled();
                         })
+                        [
+                            SNew(STextBlock).Text(FText::FromString(Label)).AutoWrapText(true)
+                        ]
                     ]
                     + SHorizontalBox::Slot().AutoWidth()
                     [
                         SNew(SButton).Text(FText::FromString(Item.Status == TEXT("open") ? TEXT("해결") : TEXT("다시 열기")))
                         .OnClicked_Lambda([this, Item]()
                         {
-                            Selected = Item;
-                            Write(Item.Status == TEXT("open") ? TEXT("resolve") : TEXT("reopen"), false);
+                            Write(Item.Status == TEXT("open") ? TEXT("resolve") : TEXT("reopen"), false, &Item);
                             return FReply::Handled();
                         })
                     ]
@@ -1171,8 +1343,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     [
                         SNew(SButton).Text(FText::FromString(TEXT("삭제"))).OnClicked_Lambda([this, Item]()
                         {
-                            Selected = Item;
-                            Write(TEXT("delete"), false);
+                            Write(TEXT("delete"), false, &Item);
                             return FReply::Handled();
                         })
                     ]
@@ -1193,28 +1364,38 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 }
             }
             ShowWeight();
+            RefreshBrief();
         }
 
         void Select(const FJJReviewAnnotation& Item)
         {
-            Selected = Item;
-            StartFrame = Item.Frame;
-            FinishFrame = JJAnimReviewNotes::EndFrame(Item);
-            bRangeFromSelection = true;
-            ShowAttachments();
-            Text->SetText(FText::FromString(Item.Text));
-            for (const auto& Option : Directions)
+            if (Item.AnnotationId != Selected.AnnotationId)
             {
-                if (*Option == Item.Direction)
+                Selected = Item;
+                StartFrame = Item.Frame;
+                FinishFrame = JJAnimReviewNotes::EndFrame(Item);
+                bRangeFromSelection = true;
+                ShowAttachments();
+                FString Message;
+                FString Instruction;
+                JJAnimReviewNotes::SplitPoseInstruction(Item.Text, Message, Instruction);
+                Text->SetText(FText::FromString(Message));
+                Text->ClearImages();
+                Direction->SetSelectedItem(Directions[0]);
+                Amount->SetSelectedItem(Amounts[0]);
+                for (const auto& Option : Directions)
                 {
-                    Direction->SetSelectedItem(Option);
+                    if (*Option == Item.Direction)
+                    {
+                        Direction->SetSelectedItem(Option);
+                    }
                 }
-            }
-            for (const auto& Option : Amounts)
-            {
-                if (*Option == Item.Amount)
+                for (const auto& Option : Amounts)
                 {
-                    Amount->SetSelectedItem(Option);
+                    if (*Option == Item.Amount)
+                    {
+                        Amount->SetSelectedItem(Option);
+                    }
                 }
             }
             const auto Scene = GetScene();
@@ -1228,9 +1409,13 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 Scene->InvalidateViews();
             }
             SyncDrawing();
+            if (Anim && JJAnimReviewNotes::EndFrame(Item) > FMath::RoundToInt(Anim->GetPlayLength() * Anim->GetSamplingFrameRate().AsDecimal()))
+            {
+                Status->SetText(FText::FromString(TEXT("지금 클립보다 뒤의 구간입니다. 시작·끝을 다시 정하고 수정하세요.")));
+            }
         }
 
-        void Write(const FString& Operation, bool bPose)
+        void Write(const FString& Operation, bool bPose, const FJJReviewAnnotation* Row = nullptr)
         {
             UAnimSequence* Anim = Animation();
             const auto Scene = GetScene();
@@ -1240,12 +1425,15 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 Status->SetText(FText::FromString(TEXT("Create a review bundle and refresh this tab.")));
                 return;
             }
-            FJJReviewAnnotation Item = Selected;
+            FJJReviewAnnotation Item = Row ? *Row : Selected;
             const bool bPoseRange = bPose && StartFrame != INDEX_NONE;
             FString Error;
             if (Operation == TEXT("add") || Operation == TEXT("update"))
             {
-                Item.Text = Text->GetText().ToString();
+                FString Message;
+                FString Instruction;
+                JJAnimReviewNotes::SplitPoseInstruction(Item.Text, Message, Instruction);
+                Item.Text = Text->GetText().ToString() + Instruction;
                 Item.Direction = *Direction->GetSelectedItem();
                 Item.Amount = *Amount->GetSelectedItem();
                 if (Operation == TEXT("add"))
@@ -1320,10 +1508,18 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     Item.Text += TEXT(" [Preview pose instruction; parent-space]") + Signed;
                 }
             }
-            if (!JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Item, Operation, Error))
+            const bool bWriteContent = Operation == TEXT("add") || Operation == TEXT("update");
+            const bool bSaved = bWriteContent
+                ? JJAnimReviewService::EditAnnotationWithImages(Asset, Bundle.ContentId, Item, Operation, Text->GetImages(), Error)
+                : JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Item, Operation, Error);
+            if (!bSaved)
             {
                 Status->SetText(FText::FromString(Error));
                 return;
+            }
+            if (bWriteContent)
+            {
+                ResetInput();
             }
             Refresh();
             if (bPose)
@@ -1777,7 +1973,12 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         TArray<bool> GhostJointMarkers;
         TArray<FJJReviewBoneSegment> DrawSegments;
         TArray<FJJReviewBoneSegment> GhostSegments;
-        TSharedPtr<SEditableTextBox> Text;
+        TSharedPtr<SJJAnimReviewNoteInput> Text;
+        TSharedPtr<SJJAnimReviewNoteInput> BriefInput;
+        TSharedPtr<SScrollBox> BriefAttachments;
+        FJJReviewBrief BriefExpected;
+        FString BriefAsset;
+        bool bBriefLoaded = false;
         TSharedPtr<STextComboBox> Direction;
         TSharedPtr<STextComboBox> Amount;
         TArray<TSharedPtr<FString>> Directions;
@@ -1786,6 +1987,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         TSharedPtr<SScrollBox> Rows;
         FJJReviewBundle Bundle;
         TArray<FJJReviewBundle> Takes;
+        TMap<FString, int32> LastFrames;
         FJJReviewAnnotation Selected;
         FString Asset;
         bool bLoaded = false;

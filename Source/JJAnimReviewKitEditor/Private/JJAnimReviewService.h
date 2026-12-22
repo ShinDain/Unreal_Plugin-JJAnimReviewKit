@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "JJAnimReviewCaptureSettings.h"
 #include "JJAnimReviewTypes.h"
+#include "JJAnimReviewNotes.h"
 #include "JJAnimReviewTargetTypes.h"
 
 struct FJJAnimReviewRequest
@@ -28,6 +29,9 @@ struct FJJAnimReviewResponse
 
 namespace JJAnimReviewService
 {
+    bool ReadBrief(const FString& Asset, FJJReviewBrief& Brief, FString& Error);
+    bool SaveBrief(const FString& Asset, const FJJReviewBrief& Expected, const FJJReviewBrief& Brief,
+        const TArray<FJJReviewNewImage>& NewImages, FString& Error);
     bool ReadTargets(const FString& Asset, FJJReviewTargets& Targets, FString& Error);
     bool SaveTargets(const FString& Asset, const FJJReviewTargets& Expected, const FJJReviewTargets& Targets, FString& Error);
     FJJAnimReviewResponse Run(const FJJAnimReviewRequest& Request);
@@ -36,6 +40,8 @@ namespace JJAnimReviewService
     bool ReadTakePose(const FString& Asset, const FString& Take, FJJReviewPoseData& Pose, FString& Error);
     bool EditAnnotation(const FString& Asset, const FString& ExpectedContentId,
         FJJReviewAnnotation Annotation, const FString& Operation, FString& Error);
+    bool EditAnnotationWithImages(const FString& Asset, const FString& ExpectedContentId,
+        FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images, FString& Error);
     bool EditAnnotationWithImage(const FString& Asset, const FString& ExpectedContentId,
         FJJReviewAnnotation Annotation, const FString& Operation, const FString& SourceImage, FString& Error);
 }

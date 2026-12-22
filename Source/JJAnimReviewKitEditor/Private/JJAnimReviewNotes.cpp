@@ -490,14 +490,48 @@ FString JJAnimReviewNotes::RangeText(const FJJReviewAnnotation& Note)
     return FString::Printf(TEXT("%d–%df"), Note.Frame, EndFrame(Note));
 }
 
-FString JJAnimReviewNotes::AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit)
+FString JJAnimReviewNotes::AuthoredTakeLabel(const FJJReviewAnnotation& Note, const FString& CurrentTake,
+    const TMap<FString, int32>& LastFrames)
+{
+    const int32* Old = LastFrames.Find(Note.AuthoredTake);
+    const int32* Current = LastFrames.Find(CurrentTake);
+    if (Note.AuthoredTake != CurrentTake && Old && Current && *Old != *Current)
+    {
+        return FString::Printf(TEXT("[%s에서 작성, 그때 0–%df, 지금 0–%df]"), *Note.AuthoredTake, *Old, *Current);
+    }
+    return FString::Printf(TEXT("[%s에서 작성]"), *Note.AuthoredTake);
+}
+
+void JJAnimReviewNotes::SplitPoseInstruction(const FString& Text, FString& Message, FString& Instruction)
+{
+    const int32 Start = Text.Find(TEXT(" [Preview pose instruction; parent-space]"), ESearchCase::CaseSensitive);
+    Message = Start == INDEX_NONE ? Text : Text.Left(Start);
+    Instruction = Start == INDEX_NONE ? FString() : Text.Mid(Start);
+}
+
+FString JJAnimReviewNotes::AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit, bool bMultiline)
 {
     const FString Target = Note.GroupName.IsEmpty()
         ? JJAnimReviewNotesPrivate::BoneList(Targets(Note), 160)
         : JJAnimReviewNotesPrivate::OneLine(Note.GroupName).Left(160);
-    return FString::Printf(TEXT("%s [%s] %s %s %s"), *RangeText(Note),
-        *JJAnimReviewNotesPrivate::OneLine(Target), *Note.Direction, *Note.Amount,
-        *JJAnimReviewNotesPrivate::OneLine(Note.Text.Left(TextLimit)));
+    FString Line = FString::Printf(TEXT("%s [%s]"), *RangeText(Note), *JJAnimReviewNotesPrivate::OneLine(Target));
+    if (!Note.Direction.IsEmpty())
+    {
+        Line += TEXT(" ") + Note.Direction;
+    }
+    if (!Note.Amount.IsEmpty() && !(Note.Direction.IsEmpty() && Note.Amount == TEXT("little")))
+    {
+        Line += TEXT(" ") + Note.Amount;
+    }
+    FString Message;
+    FString Instruction;
+    SplitPoseInstruction(Note.Text, Message, Instruction);
+    Message = Message.Left(TextLimit);
+    if (!Message.IsEmpty())
+    {
+        Line += TEXT(" ") + (bMultiline ? Message : JJAnimReviewNotesPrivate::OneLine(Message));
+    }
+    return Line;
 }
 
 TArray<FString> JJAnimReviewNotes::GroupLegend(const TArray<FJJReviewAnnotation>& Notes)
@@ -546,7 +580,8 @@ TArray<FString> JJAnimReviewNotes::UnreferencedImageFolders(const TArray<FString
     TArray<FString> Result;
     for (const FString& Folder : Folders)
     {
-        if (IsSafeImagePath(TEXT("notes/") + Folder + TEXT("/check.png")) && !Referenced.Contains(Folder))
+        if (!Folder.Equals(TEXT("brief"), ESearchCase::IgnoreCase)
+            && IsSafeImagePath(TEXT("notes/") + Folder + TEXT("/check.png")) && !Referenced.Contains(Folder))
         {
             Result.Add(Folder);
         }

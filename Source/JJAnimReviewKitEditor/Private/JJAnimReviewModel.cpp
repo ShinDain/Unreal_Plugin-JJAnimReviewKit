@@ -4,6 +4,8 @@
 #include "JJAnimReviewFindings.h"
 
 #include "Misc/SecureHash.h"
+#include "Misc/Paths.h"
+#include "Internationalization/Regex.h"
 #include "UObject/UnrealType.h"
 
 namespace JJAnimReviewModelPrivate
@@ -242,7 +244,7 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
 {
     const bool bBundle = Type == FJJReviewBundle::StaticStruct();
     const bool bTargets = Type == FJJReviewTargets::StaticStruct();
-    const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct();
+    const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct() || Type == FJJReviewBrief::StaticStruct();
     const int32 ExpectedVersion = bBundle ? 3 : (bIndependent ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
@@ -716,7 +718,75 @@ bool JJAnimReviewModel::SetAnnotationState(TArray<FJJReviewBundle>& Takes, const
     return bFound;
 }
 
-FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FString& TargetLine)
+TOptional<int32> JJAnimReviewModel::LastFrame(double Duration, int32 Numerator, int32 Denominator)
+{
+    if (!FMath::IsFinite(Duration) || Duration < 0 || Numerator <= 0 || Denominator <= 0)
+    {
+        return {};
+    }
+    const double Frames = Duration * Numerator / Denominator;
+    if (!FMath::IsFinite(Frames) || Frames > MAX_int32)
+    {
+        return {};
+    }
+    return FMath::RoundToInt32(Frames);
+}
+
+TOptional<int32> JJAnimReviewModel::LastFrameFromPosePrefix(const FString& Prefix)
+{
+    const auto ReadNumber = [&Prefix](const TCHAR* Name, double& Value)
+    {
+        const FString Pattern = FString::Printf(TEXT("\"%s\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\s*[,}]"), Name);
+        FRegexMatcher Matcher(FRegexPattern(Pattern), Prefix);
+        if (!Matcher.FindNext())
+        {
+            return false;
+        }
+        Value = FCString::Atod(*Matcher.GetCaptureGroup(1));
+        return FMath::IsFinite(Value);
+    };
+    double Duration = 0;
+    double Numerator = 0;
+    double Denominator = 0;
+    if (!ReadNumber(TEXT("durationSeconds"), Duration) || !ReadNumber(TEXT("rateNumerator"), Numerator)
+        || !ReadNumber(TEXT("rateDenominator"), Denominator)
+        || Numerator < 1 || Numerator > MAX_int32 || Denominator < 1 || Denominator > MAX_int32
+        || FMath::FloorToDouble(Numerator) != Numerator || FMath::FloorToDouble(Denominator) != Denominator)
+    {
+        return {};
+    }
+    return LastFrame(Duration, int32(Numerator), int32(Denominator));
+}
+
+bool JJAnimReviewModel::ValidateBrief(const FJJReviewBrief& Brief, const FString& Asset, FString& Error)
+{
+    if (Brief.SchemaVersion != 1 || Brief.Asset != Asset || Brief.Text.Len() > 800)
+    {
+        Error = TEXT("클립 방향의 에셋, 버전 또는 글 길이가 올바르지 않습니다 (최대 800자).");
+        return false;
+    }
+    for (const FString& Image : Brief.Images)
+    {
+        FGuid Id;
+        if (!JJAnimReviewNotes::IsSafeImagePath(Image) || !Image.StartsWith(TEXT("notes/brief/"), ESearchCase::CaseSensitive)
+            || !FGuid::ParseExact(FPaths::GetBaseFilename(Image), EGuidFormats::Digits, Id))
+        {
+            Error = TEXT("클립 방향 이미지 경로가 올바르지 않습니다.");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool JJAnimReviewModel::EqualBrief(const FJJReviewBrief& A, const FJJReviewBrief& B)
+{
+    FString JsonA;
+    FString JsonB;
+    return ToJson(A, JsonA) && ToJson(B, JsonB) && JsonA.Equals(JsonB, ESearchCase::CaseSensitive);
+}
+
+FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FString& TargetLine,
+    const FJJReviewSummaryContext& Context)
 {
     using namespace JJAnimReviewModelPrivate;
     constexpr int32 ByteBudget = 6000;
@@ -796,6 +866,21 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     if (!TargetLine.IsEmpty())
     {
         Add(OneLine(TargetLine, MAX_int32));
+    }
+    if (Context.bBriefReadFailed)
+    {
+        Add(TEXT("방향: brief.json을 읽을 수 없음"));
+    }
+    else
+    {
+        if (!Context.Brief.Text.IsEmpty())
+        {
+            Add(TEXT("방향: ") + OneLine(Context.Brief.Text, MAX_int32));
+        }
+        for (const FString& Image : Context.Brief.Images)
+        {
+            Add(TEXT("방향 이미지: ") + Image);
+        }
     }
     for (const FJJReviewSkippedCheck& Skip : Bundle.Clip.SkipChecks)
     {
@@ -913,6 +998,15 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
         {
             return A.Severity == TEXT("failed");
         }
+        if (A.Severity == TEXT("failed"))
+        {
+            const bool bTargetA = JJAnimReviewTargets::IsTargetCheck(A.Check);
+            const bool bTargetB = JJAnimReviewTargets::IsTargetCheck(B.Check);
+            if (bTargetA != bTargetB)
+            {
+                return bTargetA;
+            }
+        }
         return A.Measured / FMath::Max(A.Threshold, 1.e-6) > B.Measured / FMath::Max(B.Threshold, 1.e-6);
     });
     PendingHeader = TEXT("## 고칠 것\n");
@@ -979,17 +1073,31 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
             FString Note = TEXT("- ") + JJAnimReviewNotes::AnnotationLine(Annotation, MAX_int32);
             if (bOld)
             {
-                Note += TEXT(" [이전 버전에서 작성]");
+                Note += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Annotation, Bundle.Take, Context.LastFrames);
             }
             for (const FString& Image : Annotation.Images)
             {
                 Note += TEXT("\n  image (asset directory): ") + Image;
             }
-            for (const FJJReviewPoseDifference& Instruction : Annotation.PoseInstructions)
+            if (!Annotation.PoseInstructions.IsEmpty())
             {
-                Note += FString::Printf(TEXT("\n  pose instruction %s %df %.3fcm %.3fdeg (signed parent-space delta in review.json annotation text)"),
-                    *OneLine(Instruction.Bone.ToString(), 40), Instruction.Frame,
-                    Instruction.TranslationCm, Instruction.RotationDegrees);
+                auto Instructions = Annotation.PoseInstructions;
+                Instructions.StableSort([](const FJJReviewPoseDifference& A, const FJJReviewPoseDifference& B)
+                {
+                    return A.RotationDegrees > B.RotationDegrees;
+                });
+                TArray<FString> Items;
+                for (int32 Index = 0; Index < FMath::Min(5, Instructions.Num()); ++Index)
+                {
+                    const auto& Instruction = Instructions[Index];
+                    Items.Add(FString::Printf(TEXT("%s %.1fdeg %.1fcm"),
+                        *OneLine(Instruction.Bone.ToString(), 40), Instruction.RotationDegrees, Instruction.TranslationCm));
+                }
+                Note += TEXT("\n  포즈 지시(의도 참고용, 수치를 그대로 따르지 않는다): ") + FString::Join(Items, TEXT(", "));
+                if (Instructions.Num() > 5)
+                {
+                    Note += FString::Printf(TEXT(" 외 %d개"), Instructions.Num() - 5);
+                }
             }
             Add(Note);
         }

@@ -1,12 +1,12 @@
 # JJAnimReviewKit 구현과 구조
 
-UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-22 R9b 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
+UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-23 R10 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R9b의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R10의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
-모듈은 `JJAnimReviewKitEditor` 하나다. Public 의존은 Core·CoreUObject·Engine, Private 의존은 AnimationBlueprintLibrary·Json·JsonUtilities·UnrealEd·AnimationEditor·Persona·Slate·SlateCore·RenderCore·RHI·Projects·DesktopPlatform·AnimGraph·AnimationEditMode·InputCore·PropertyEditor·EditorFramework·InteractiveToolsFramework이다. Ter 모듈에 의존하지 않는다.
+모듈은 `JJAnimReviewKitEditor` 하나다. Public 의존은 Core·CoreUObject·Engine, Private 의존은 AnimationBlueprintLibrary·Json·JsonUtilities·UnrealEd·AnimationEditor·Persona·Slate·SlateCore·RenderCore·RHI·Projects·DesktopPlatform·ImageCore·AnimGraph·AnimationEditMode·InputCore·PropertyEditor·EditorFramework·InteractiveToolsFramework이다. Ter 모듈에 의존하지 않는다.
 
 ```mermaid
 flowchart TD
@@ -15,7 +15,7 @@ flowchart TD
     Service --> Model[Model / Checks / Findings / Comparison]
     Service --> Store[Store: 잠금·복구·저장·보존]
     Service --> Capture[CaptureCompat / Sheet]
-    UI[주석 탭] --> Edit[ReadLatest / EditAnnotation / ReadTakePose]
+    UI[주석 탭] --> Edit[ReadLatest / EditAnnotationWithImages / ReadBrief / SaveBrief / ReadTakePose]
     Edit --> Store
     Edit --> Engine
 ```
@@ -43,9 +43,10 @@ flowchart TD
 | `Private/JJAnimReviewFindings.*` | 검사 지적 묶기·원본/직전 비교·실패 판정·무시 본 패턴 |
 | `Private/JJAnimReviewComparison.*` | 시간 대응 포즈 비교와 차이 구간 |
 | `Private/JJAnimReviewEditing.*` | 주석 변경·로컬 포즈 지시 후보 계산과 필터 후 설명문 생성 |
-| `Private/JJAnimReviewStore.*` | 출력 경계·잠금·transaction·복구·보존 |
+| `Private/JJAnimReviewStore.*` | 출력 경계·잠금·transaction·복구·보존·클립 방향 및 이미지 저장 |
+| `Private/JJAnimReviewNoteInput*` | 공용 여러 줄 입력, PNG/DIB 클립보드와 파일 첨부 예정 목록 |
 | `Private/JJAnimReviewSheet.*` | 렌더 없는 프레임 선택·레이아웃 계산 |
-| `Public/JJAnimReviewTargetTypes.h` | 에셋 배치·조건 DTO, 별도 JSON v1 |
+| `Public/JJAnimReviewTargetTypes.h` | 에셋 배치·조건 DTO, 별도 JSON v2 |
 | `Private/JJAnimReviewTargets.*` | 대상 검증, 거리, 검사 구간, Markdown 대상 줄 |
 | `Private/JJAnimReviewTarget*Compat.cpp` | 공개 소켓/무기 기준 해석, Persona 모드와 세션 패널 |
 | `Private/*Compat.cpp` | 에셋 샘플·Persona·주석 위젯·렌더 등 엔진 API 연결 |
@@ -55,6 +56,12 @@ flowchart TD
 Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한다. 서비스 요청이 파일 저장소 잠금의 수명을 가진다. AnimSequence와 프로필은 입력이며 수정·저장하지 않는다. 렌더용 preview scene과 컴포넌트는 캡처 경로가, 주석 탭의 표시 자원은 탭이 관리한다.
 
 테이크 영속 상태는 `review.json`이 소유한다. `review.md`는 파생 요약이고 `pose.json`은 전체 포즈다. `clip.json`은 에셋별 원본·Loop·SkipChecks를 Store가 소유하고 각 리뷰에 Clip 사본을 기록한다. 스켈레톤 설정 파일은 읽기 전용이며 EngineCompat가 경로를 정하고 Model이 기본값 병합·검증을 한다. 서비스 실행에는 상시 Tick이 없지만 GUI 주석·고스트 표시 중에는 preview scene PostTick callback을 사용한다. 탭 종료·표시 정리 시 연결을 해제한다.
+
+## 클립 방향과 주석
+
+`brief.json` v1은 에셋별 방향 원본이다. `FJJReviewBrief`는 schemaVersion, asset, text, images를 가진다. 탭은 읽었던 값과 현재 입력을 관리하고 저장 직전에 애니메이션 경로를 확인한다. 서비스는 저장소 잠금 안에서 Expected를 대조한 뒤 새 이미지들을 복사하고 .next 교체 저장을 수행한다. 실패 시 이번에 복사한 이미지를 정리한다. 성공 시 참조 없는 notes/brief 파일을 정리하고 최신 리뷰 요약을 갱신하며, 최신 포즈를 읽지 못해도 방향 저장은 유지한다. Store.Save는 방향 읽기 결과와 테이크별 마지막 프레임을 FJJReviewSummaryContext로 Model에 제공한다. 이전 열린 주석의 포즈 길이는 각 파일 앞 4KB에서만 읽는다.
+
+입력 위젯은 PNG 바이트나 원본 파일 경로를 메모리에 보관한다. 주석 저장은 Apply가 결정한 AnnotationId로 이미지를 가져오고, 모든 이미지 저장이 성공한 경우에만 리뷰 transaction을 시작한다. 탭은 성공한 내용 편집 후 입력을 비우며 새로고침이나 행 상태 변경에서는 입력을 유지한다. 포즈 지시 텍스트의 사람이 작성한 부분과 서명된 부모 공간 수치는 순수 Notes 함수에서 나눈다.
 
 ## 상호작용 대상
 
@@ -111,7 +118,7 @@ R8은 R5의 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로를 유지하
 
 기본 보존 수는 10이다. 최신 take와 최신 리뷰의 열린 주석이 참조하는 `AuthoredTake`를 보호한다. 이월 사본만 있는 중간 take는 정리할 수 있다. 해결 상태의 원본은 최신 리뷰이며 과거 모든 사본을 동시에 수정하는 정책은 아니다.
 
-`review.md`는 6000 UTF-8 바이트 예산과 항목별 생략 수를 사용한다. 고칠 것은 최대 20줄이며 failed 우선, Measured/Threshold 순으로 정렬한다. 주석은 전체 글을 예산에 맞춰 표시하거나 생략하고 다음 항목을 시도한다. 비교 정보 없는 v2 기록은 기존 Checks를 즉석에서 묶는다. 원본 상세 결과는 JSON에 남는다.
+`review.md`는 6000 UTF-8 바이트 예산과 항목별 생략 수를 사용한다. 고칠 것은 최대 20줄이며 본 없는 실패, 대상 검사 실패, 나머지 실패, 경고 순서로 표시한다. 본별 failed와 warning은 각 그룹에서 Measured/Threshold 순으로 정렬한다. 주석은 전체 글을 예산에 맞춰 표시하거나 생략하고 다음 항목을 시도한다. 비교 정보 없는 v2 기록은 기존 Checks를 즉석에서 묶는다. 원본 상세 결과는 JSON에 남는다.
 
 주석 탭은 저장소를 읽기 전용으로 연다. 중단된 transaction을 발견하면 복구하지 않고, 같은 에셋의 리뷰 생성을 다시 실행하라는 오류를 낸다.
 
