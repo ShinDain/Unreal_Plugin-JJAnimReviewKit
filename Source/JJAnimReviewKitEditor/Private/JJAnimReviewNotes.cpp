@@ -490,14 +490,14 @@ FString JJAnimReviewNotes::RangeText(const FJJReviewAnnotation& Note)
     return FString::Printf(TEXT("%d–%df"), Note.Frame, EndFrame(Note));
 }
 
-FString JJAnimReviewNotes::AnnotationLine(const FJJReviewAnnotation& Note)
+FString JJAnimReviewNotes::AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit)
 {
     const FString Target = Note.GroupName.IsEmpty()
         ? JJAnimReviewNotesPrivate::BoneList(Targets(Note), 160)
         : JJAnimReviewNotesPrivate::OneLine(Note.GroupName).Left(160);
     return FString::Printf(TEXT("%s [%s] %s %s %s"), *RangeText(Note),
         *JJAnimReviewNotesPrivate::OneLine(Target), *Note.Direction, *Note.Amount,
-        *JJAnimReviewNotesPrivate::OneLine(Note.Text.Left(160)));
+        *JJAnimReviewNotesPrivate::OneLine(Note.Text.Left(TextLimit)));
 }
 
 TArray<FString> JJAnimReviewNotes::GroupLegend(const TArray<FJJReviewAnnotation>& Notes)

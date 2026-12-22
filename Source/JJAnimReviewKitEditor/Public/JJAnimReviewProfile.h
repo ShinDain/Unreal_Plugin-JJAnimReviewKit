@@ -16,6 +16,9 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewCheckSettings
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review", meta = (ClampMin = "0"))
     double Threshold = 2.0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
+    FString Severity = TEXT("failed");
 };
 
 USTRUCT(BlueprintType)
@@ -52,7 +55,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review", meta = (ClampMin = "0"))
     double ContactSpeedCmPerSecond = 10.0;
 
-    // Estimated profiles only: exclude fast horizontal swing, retaining sliding contacts.
+    // With bGroundFromClip, exclude fast horizontal swing, retaining sliding contacts.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review", meta = (ClampMin = "0"))
     double EstimatedContactMaxHorizontalSpeedCmPerSecond = 50.0;
 
@@ -61,6 +64,12 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
     TArray<FJJReviewSocketBonePair> SocketBonePairs;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
+    TArray<FString> IgnoredBones;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
+    bool bGroundFromClip = false;
 
     // Stable keys: foot_sliding, penetration, pop, joint_limits,
     // root_discontinuity, loop_mismatch, socket_drift. Units in PORTING.md.

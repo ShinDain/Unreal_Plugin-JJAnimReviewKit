@@ -1,5 +1,6 @@
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewNotes.h"
+#include "JJAnimReviewFindings.h"
 
 #include "Misc/SecureHash.h"
 #include "UObject/UnrealType.h"
@@ -51,6 +52,13 @@ namespace JJAnimReviewModelPrivate
                     return false;
                 }
             }
+        }
+        if ((CastField<FBoolProperty>(Property) && Value->Type != EJson::Boolean)
+            || (CastField<FNumericProperty>(Property) && Value->Type != EJson::Number)
+            || ((CastField<FStrProperty>(Property) || CastField<FNameProperty>(Property)) && Value->Type != EJson::String))
+        {
+            Error = TEXT("Invalid JSON property type: ") + Property->GetName();
+            return false;
         }
         return true;
     }
@@ -126,6 +134,69 @@ namespace JJAnimReviewModelPrivate
         Text.ReplaceInline(TEXT("\n"), TEXT(" "));
         return Text.Left(Limit);
     }
+
+    FString CountByCheck(const TMap<FString, int32>& Counts)
+    {
+        TArray<FString> Keys;
+        Counts.GetKeys(Keys);
+        Keys.Sort();
+        TArray<FString> Parts;
+        for (const FString& Key : Keys)
+        {
+            Parts.Add(FString::Printf(TEXT("%s %d"), *Key, Counts.FindChecked(Key)));
+        }
+        return FString::Join(Parts, TEXT(", "));
+    }
+
+    FString CheckLine(const FJJReviewCheckResult& Check)
+    {
+        FString Line = FString::Printf(TEXT("- %s %s %s %d–%df %.1f%s / %.1f"),
+            *Check.Status, *Check.Check, *Check.Bone.ToString(), Check.StartFrame, Check.EndFrame,
+            Check.Measured, *Check.Unit, Check.Threshold);
+        if (!Check.Message.IsEmpty())
+        {
+            Line += TEXT(": ") + OneLine(Check.Message);
+        }
+        return Line;
+    }
+
+    FString FindingLine(const FJJReviewFinding& Finding)
+    {
+        FString Bone = Finding.Bone.ToString();
+        if (!Finding.Axis.IsEmpty())
+        {
+            Bone += TEXT(" ") + Finding.Axis;
+        }
+        FString Line = FString::Printf(TEXT("- %s %s %s %d–%df %.1f%s / %.1f"),
+            *Finding.Severity, *Finding.Check, *Bone, Finding.PeakStartFrame, Finding.PeakEndFrame,
+            Finding.Measured, *Finding.Unit, Finding.Threshold);
+        if (Finding.SourceMeasured >= 0 || Finding.PreviousMeasured >= 0 || !Finding.State.IsEmpty())
+        {
+            const FString Source = Finding.SourceMeasured >= 0
+                ? FString::Printf(TEXT("%.1f"), Finding.SourceMeasured) : TEXT("없음");
+            const FString Previous = Finding.PreviousMeasured >= 0
+                ? FString::Printf(TEXT("%.1f"), Finding.PreviousMeasured) : TEXT("없음");
+            Line += FString::Printf(TEXT(" (원본 %s, 직전 %s)"), *Source, *Previous);
+        }
+        if (!Finding.State.IsEmpty())
+        {
+            const TCHAR* State = TEXT("그대로");
+            if (Finding.State == TEXT("new"))
+            {
+                State = TEXT("새로");
+            }
+            else if (Finding.State == TEXT("worse"))
+            {
+                State = TEXT("나빠짐");
+            }
+            else if (Finding.State == TEXT("better"))
+            {
+                State = TEXT("나아짐");
+            }
+            Line += FString::Printf(TEXT(" [%s, %s부터]"), State, *Finding.FirstSeenTake);
+        }
+        return Line;
+    }
 }
 
 bool JJAnimReviewModel::ValidateJsonShape(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error)
@@ -155,6 +226,189 @@ bool JJAnimReviewModel::ValidateJsonShape(const TSharedPtr<FJsonObject>& Object,
     {
         Error = TEXT("Unknown JSON fields; refusing a lossy rewrite");
         return false;
+    }
+    return true;
+}
+
+bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error)
+{
+    const bool bBundle = Type == FJJReviewBundle::StaticStruct();
+    const int32 ExpectedVersion = bBundle ? 3 : (Type == FJJReviewClipInfo::StaticStruct() ? 1 : 2);
+    const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
+    if (!Version || Version->Type != EJson::Number)
+    {
+        Error = TEXT("Unsupported review schema version");
+        return false;
+    }
+    if (Version->AsNumber() == ExpectedVersion)
+    {
+        return true;
+    }
+    if (!bBundle || Version->AsNumber() != 2)
+    {
+        Error = TEXT("Unsupported review schema version");
+        return false;
+    }
+
+    // Only fields introduced by v3 are synthesized. All v2 fields still go through strict validation.
+    FString Asset;
+    bool bEstimated = false;
+    const TSharedPtr<FJsonObject>* Profile = nullptr;
+    const TSharedPtr<FJsonObject>* Settings = nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Checks = nullptr;
+    if (!Object->TryGetStringField(TEXT("asset"), Asset)
+        || !Object->TryGetBoolField(TEXT("bEstimatedProfile"), bEstimated)
+        || !Object->TryGetObjectField(TEXT("profileSettings"), Profile)
+        || !(*Profile)->TryGetObjectField(TEXT("checks"), Settings)
+        || !Object->TryGetArrayField(TEXT("checks"), Checks))
+    {
+        Error = TEXT("Missing or invalid v2 bundle fields");
+        return false;
+    }
+    FJJReviewClipInfo Clip;
+    Clip.Asset = Asset;
+    if (Object->HasField(TEXT("clip")) || Object->HasField(TEXT("findings"))
+        || Object->HasField(TEXT("takeDifferences")) || (*Profile)->HasField(TEXT("ignoredBones"))
+        || (*Profile)->HasField(TEXT("bGroundFromClip")))
+    {
+        Error = TEXT("Unexpected v3 fields in v2 bundle");
+        return false;
+    }
+    Object->SetObjectField(TEXT("clip"), FJsonObjectConverter::UStructToJsonObject(Clip));
+    Object->SetArrayField(TEXT("findings"), TArray<TSharedPtr<FJsonValue>>());
+    (*Profile)->SetArrayField(TEXT("ignoredBones"), TArray<TSharedPtr<FJsonValue>>());
+    (*Profile)->SetBoolField(TEXT("bGroundFromClip"), bEstimated);
+    for (const auto& Entry : (*Settings)->Values)
+    {
+        if (Entry.Value->Type == EJson::Object)
+        {
+            if (Entry.Value->AsObject()->HasField(TEXT("severity")))
+            {
+                Error = TEXT("Unexpected severity in v2 profile");
+                return false;
+            }
+            Entry.Value->AsObject()->SetStringField(TEXT("severity"),
+                bEstimated && Entry.Key == TEXT("joint_limits") ? TEXT("warning") : TEXT("failed"));
+        }
+    }
+    TArray<TSharedPtr<FJsonValue>> Remaining;
+    TArray<TSharedPtr<FJsonValue>> Differences;
+    for (const TSharedPtr<FJsonValue>& Check : *Checks)
+    {
+        FString Name;
+        if (Check->Type == EJson::Object && Check->AsObject()->TryGetStringField(TEXT("check"), Name)
+            && Name == TEXT("take_difference"))
+        {
+            Differences.Add(Check);
+        }
+        else
+        {
+            Remaining.Add(Check);
+        }
+    }
+    Object->SetArrayField(TEXT("checks"), Remaining);
+    Object->SetArrayField(TEXT("takeDifferences"), Differences);
+    Object->SetNumberField(TEXT("schemaVersion"), 3);
+    return true;
+}
+
+bool JJAnimReviewModel::ProfileFromJson(const FString& Json, const FString& Skeleton,
+    FJJReviewProfileSettings& Settings, FString& Error)
+{
+    TSharedPtr<FJsonObject> Object;
+    const TSharedPtr<FJsonObject>* Overrides = nullptr;
+    FString FileSkeleton;
+    double Version = 0;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Object) || !Object
+        || Object->Values.Num() != 3 || !Object->HasTypedField<EJson::Number>(TEXT("schemaVersion"))
+        || !Object->TryGetNumberField(TEXT("schemaVersion"), Version) || Version != 1
+        || !Object->TryGetStringField(TEXT("skeleton"), FileSkeleton) || FileSkeleton != Skeleton
+        || !Object->TryGetObjectField(TEXT("settings"), Overrides))
+    {
+        Error = TEXT("Invalid review profile schema or skeleton mismatch");
+        return false;
+    }
+    // Merge supplied fields into serialized defaults, retaining per-check thresholds.
+    const TSharedPtr<FJsonObject> Defaults = FJsonObjectConverter::UStructToJsonObject(FJJReviewProfileSettings());
+    if (!Defaults)
+    {
+        Error = TEXT("Cannot serialize profile defaults");
+        return false;
+    }
+    const TSharedPtr<FJsonObject> DefaultChecks = Defaults->GetObjectField(TEXT("checks"));
+    for (const auto& Entry : (*Overrides)->Values)
+    {
+        if (!Defaults->HasField(Entry.Key))
+        {
+            Error = TEXT("Unknown profile field: ") + FString(FStringView(Entry.Key));
+            return false;
+        }
+        if (Entry.Key != TEXT("checks"))
+        {
+            Defaults->SetField(Entry.Key, Entry.Value);
+            continue;
+        }
+        if (Entry.Value->Type != EJson::Object)
+        {
+            Error = TEXT("Expected checks object");
+            return false;
+        }
+        for (const auto& Check : Entry.Value->AsObject()->Values)
+        {
+            if (!DefaultChecks->HasField(Check.Key) || Check.Value->Type != EJson::Object)
+            {
+                Error = TEXT("Invalid profile check: ") + FString(FStringView(Check.Key));
+                return false;
+            }
+            const TSharedPtr<FJsonObject> Target = DefaultChecks->GetObjectField(Check.Key);
+            for (const auto& Field : Check.Value->AsObject()->Values)
+            {
+                Target->SetField(Field.Key, Field.Value);
+            }
+        }
+    }
+    FJJReviewProfileSettings Parsed;
+    FText Reason;
+    if (!ValidateJsonShape(Defaults, FJJReviewProfileSettings::StaticStruct(), Error))
+    {
+        return false;
+    }
+    if (!FJsonObjectConverter::JsonObjectToUStruct(Defaults.ToSharedRef(), &Parsed, 0, 0, true, &Reason))
+    {
+        Error = Reason.ToString();
+        return false;
+    }
+    for (const auto& Entry : Parsed.Checks)
+    {
+        if (!Entry.Value.Severity.Equals(TEXT("failed"), ESearchCase::CaseSensitive)
+            && !Entry.Value.Severity.Equals(TEXT("warning"), ESearchCase::CaseSensitive))
+        {
+            Error = TEXT("Invalid severity for ") + Entry.Key.ToString();
+            return false;
+        }
+    }
+    Settings = MoveTemp(Parsed);
+    return true;
+}
+
+bool JJAnimReviewModel::ValidateClip(const FJJReviewClipInfo& Clip, const FString& Asset, FString& Error)
+{
+    if (Clip.SchemaVersion != 1 || !Clip.Asset.Equals(Asset, ESearchCase::IgnoreCase)
+        || (!Clip.Loop.Equals(TEXT("auto"), ESearchCase::CaseSensitive)
+            && !Clip.Loop.Equals(TEXT("loop"), ESearchCase::CaseSensitive)
+            && !Clip.Loop.Equals(TEXT("oneshot"), ESearchCase::CaseSensitive)))
+    {
+        Error = TEXT("Invalid clip schema, asset identity or loop mode");
+        return false;
+    }
+    const FJJReviewProfileSettings Defaults;
+    for (const FJJReviewSkippedCheck& Skip : Clip.SkipChecks)
+    {
+        if (!Defaults.Checks.Contains(FName(*Skip.Check)) || Skip.Reason.TrimStartAndEnd().IsEmpty())
+        {
+            Error = TEXT("Unknown check or missing skip reason: ") + Skip.Check;
+            return false;
+        }
     }
     return true;
 }
@@ -295,7 +549,7 @@ bool JJAnimReviewModel::ComputeContentId(const FJJReviewPoseData& Pose, FString&
 
 bool JJAnimReviewModel::ValidateBundle(const FJJReviewBundle& Bundle, FString& Error)
 {
-    if (Bundle.SchemaVersion != 2 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
+    if (Bundle.SchemaVersion != 3 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
         || Bundle.Take != FString::Printf(TEXT("take_%d"), Bundle.TakeNumber)
         || (!Bundle.ContentId.StartsWith(TEXT("pose_md5_v1:"))
             && !Bundle.ContentId.StartsWith(TEXT("pose_md5_v2:"))))
@@ -429,7 +683,6 @@ bool JJAnimReviewModel::SetAnnotationState(TArray<FJJReviewBundle>& Takes, const
 FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle)
 {
     using namespace JJAnimReviewModelPrivate;
-    // UTF-8 byte policy, not a tokenizer measurement. Reserve covers all omission counts.
     constexpr int32 ByteBudget = 6000;
     constexpr int32 FooterReserve = 240;
     enum ESection
@@ -438,138 +691,236 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle)
     };
     FString Output;
     FString PendingHeader;
-    int32 Omitted[SectionCount] =
-    {
-        0
-    };
+    int32 Omitted[SectionCount] = {};
     ESection Section = Other;
-    bool bBudgetExhausted = false;
-    auto Add = [&](auto MakeLine)
+    auto Add = [&](const FString& Line)
     {
-        if (bBudgetExhausted)
+        const FString Candidate = Output + PendingHeader + Line + TEXT("\n");
+        if (FTCHARToUTF8(*Candidate).Length() > ByteBudget - FooterReserve)
         {
             ++Omitted[Section];
-            return;
+            return false;
         }
-        const FString Line = MakeLine();
-        const FString Candidate = Output + PendingHeader + Line + TEXT("\n");
-        if (FTCHARToUTF8(*Candidate).Length() <= ByteBudget - FooterReserve)
+        Output = Candidate;
+        PendingHeader.Reset();
+        return true;
+    };
+
+    Add(TEXT("# Animation review ") + OneLine(Bundle.Take, 40));
+    if (Bundle.bEstimatedProfile)
+    {
+        Add(TEXT("WARNING: 추정 프로필 / estimated profile; verify bones and thresholds."));
+    }
+    Add(OneLine(Bundle.Asset, 160));
+
+    TArray<FString> SourceLabels;
+    int32 ComparableSources = 0;
+    for (const FString& Source : Bundle.Clip.Sources)
+    {
+        FString Label = Source;
+        const FString SkippedPrefix = TEXT("Source comparison skipped: ") + Source + TEXT(" | ");
+        const FString RateWarning = TEXT("Source sampling rate differs; pop depends on frame interval: ") + Source;
+        if (Bundle.Warnings.ContainsByPredicate([&](const FString& Warning)
         {
-            Output = Candidate;
-            PendingHeader.Reset();
+            return Warning.StartsWith(SkippedPrefix);
+        }))
+        {
+            Label += TEXT(" (비교 안 됨)");
         }
         else
         {
-            bBudgetExhausted = true;
-            ++Omitted[Section];
+            ++ComparableSources;
+            if (Bundle.Warnings.Contains(RateWarning))
+            {
+                Label += TEXT(" (샘플링 속도 다름: pop 주의)");
+            }
         }
-    };
-
-    Add([&]()
+        SourceLabels.Add(MoveTemp(Label));
+    }
+    FString SourceSummary = FString::Join(SourceLabels, TEXT(", "));
+    if (ComparableSources == 0)
     {
-        return TEXT("# Animation review ") + OneLine(Bundle.Take, 40);
-    });
+        if (!SourceSummary.IsEmpty())
+        {
+            SourceSummary += TEXT(" / ");
+        }
+        SourceSummary += TEXT("없음, 모든 지적 표시");
+    }
+    FString Profile = Bundle.Profile;
     if (Bundle.bEstimatedProfile)
     {
-        Add([]()
-        {
-            return FString(TEXT("WARNING: 추정 프로필 / estimated profile; verify bones and thresholds."));
-        });
+        Profile = TEXT("추정");
     }
-    Add([&]()
+    else if (Profile.IsEmpty())
     {
-        return OneLine(Bundle.Asset, 160);
+        Profile = TEXT("기본");
+    }
+    Add(FString::Printf(TEXT("설정: %s / 원본: %s / Loop: %s"),
+        *Profile, *SourceSummary, *Bundle.Clip.Loop));
+    for (const FJJReviewSkippedCheck& Skip : Bundle.Clip.SkipChecks)
+    {
+        Add(TEXT("- 끈 검사: ") + Skip.Check + TEXT(": ") + OneLine(Skip.Reason, MAX_int32));
+    }
+
+    // Migrated v2 reviews retain their recorded raw checks, with no comparison state.
+    TArray<FJJReviewFinding> Findings = Bundle.Findings;
+    if (Findings.IsEmpty())
+    {
+        Findings = JJAnimReviewFindings::Group(Bundle.Checks);
+    }
+    TArray<FJJReviewFinding> Active;
+    TArray<FString> Gone;
+    TMap<FString, int32> InSourceCounts;
+    int32 InSource = 0;
+    int32 Failed = 0;
+    int32 Warned = 0;
+    int32 New = 0;
+    int32 Worse = 0;
+    int32 Better = 0;
+    int32 Same = 0;
+    bool bCompared = Findings.IsEmpty() && Bundle.Warnings.ContainsByPredicate([](const FString& Warning)
+    {
+        return Warning.StartsWith(TEXT("Compared with "));
     });
-    if (Bundle.CheckStatus == TEXT("not_run"))
+    for (const FJJReviewFinding& Finding : Findings)
     {
-        Add([]()
+        bCompared |= !Finding.State.IsEmpty();
+        if (Finding.State == TEXT("gone"))
         {
-            return FString(TEXT("검사 없음 (not_run): R0 pose sampling only."));
-        });
+            FString Label = Finding.Check + TEXT(" ") + Finding.Bone.ToString() + TEXT(" ") + Finding.Unit;
+            if (!Finding.Axis.IsEmpty())
+            {
+                Label += TEXT(" ") + Finding.Axis;
+            }
+            Gone.Add(MoveTemp(Label));
+            continue;
+        }
+        if (Finding.bInSource)
+        {
+            ++InSource;
+            ++InSourceCounts.FindOrAdd(Finding.Check);
+            continue;
+        }
+        Active.Add(Finding);
+        if (Finding.Severity == TEXT("failed"))
+        {
+            ++Failed;
+            New += Finding.State == TEXT("new") ? 1 : 0;
+            Worse += Finding.State == TEXT("worse") ? 1 : 0;
+            Better += Finding.State == TEXT("better") ? 1 : 0;
+            Same += Finding.State == TEXT("same") ? 1 : 0;
+        }
+        else if (Finding.Severity == TEXT("warning"))
+        {
+            ++Warned;
+        }
     }
+
     int32 Passed = 0;
     int32 Skipped = 0;
     TArray<FString> SkippedNames;
+    TArray<FJJReviewCheckResult> GeneralFailures;
+    TArray<FJJReviewCheckResult> GeneralWarnings;
     for (const FJJReviewCheckResult& Check : Bundle.Checks)
     {
+        if (Check.Check == TEXT("take_difference"))
+        {
+            continue;
+        }
         Passed += Check.Status == TEXT("passed") ? 1 : 0;
         if (Check.Status == TEXT("skipped"))
         {
             ++Skipped;
-            if (SkippedNames.Num() < 7)
-            {
-                SkippedNames.AddUnique(OneLine(Check.Check, 40));
-            }
+            SkippedNames.AddUnique(Check.Check);
+        }
+        if (Check.Bone.IsNone() && Check.Status == TEXT("failed"))
+        {
+            ++Failed;
+            GeneralFailures.Add(Check);
+        }
+        else if (Check.Bone.IsNone() && Check.Status == TEXT("warning"))
+        {
+            ++Warned;
+            GeneralWarnings.Add(Check);
         }
     }
-    Add([&]()
+
+    FString Summary = FString::Printf(TEXT("결과: 실패 %d"), Failed);
+    if (bCompared)
     {
-        FString Summary = FString::Printf(TEXT("통과 합계 / passed: %d"), Passed);
-        if (Skipped > 0)
+        Summary += FString::Printf(TEXT(" (새로 %d, 나빠짐 %d, 나아짐 %d, 그대로 %d)"), New, Worse, Better, Same);
+    }
+    else
+    {
+        Summary += TEXT(" (직전 비교 없음)");
+    }
+    Summary += FString::Printf(TEXT(" · 경고 %d · 사라짐 %d"), Warned, Gone.Num());
+    Add(Summary);
+    if (Bundle.CheckStatus == TEXT("not_run"))
+    {
+        Add(TEXT("검사 없음 (not_run): R0 pose sampling only."));
+    }
+    FString PassedSummary = FString::Printf(TEXT("통과 합계 / passed: %d"), Passed);
+    if (Skipped > 0)
+    {
+        PassedSummary += FString::Printf(TEXT("; skipped: %d (%s)"), Skipped, *FString::Join(SkippedNames, TEXT(", ")));
+    }
+    Add(PassedSummary);
+
+    Active.StableSort([](const FJJReviewFinding& A, const FJJReviewFinding& B)
+    {
+        if (A.Severity != B.Severity)
         {
-            Summary += FString::Printf(TEXT("; skipped: %d (%s)"),
-                Skipped, *FString::Join(SkippedNames, TEXT(", ")));
+            return A.Severity == TEXT("failed");
         }
-        return Summary;
+        return A.Measured / FMath::Max(A.Threshold, 1.e-6) > B.Measured / FMath::Max(B.Threshold, 1.e-6);
     });
-    constexpr int32 LinesPerCheck = 5;
-    TMap<FString, int32> CheckLines;
-    const TCHAR* Severities[] =
+    PendingHeader = TEXT("## 고칠 것\n");
+    if (GeneralFailures.IsEmpty() && Active.IsEmpty())
     {
-        TEXT("failed"), TEXT("warning")
-    };
-    for (const TCHAR* Severity : Severities)
+        Add(TEXT("- 없음"));
+    }
+    int32 Shown = 0;
+    TMap<FString, int32> Remaining;
+    Section = Failures;
+    for (const FJJReviewCheckResult& Check : GeneralFailures)
     {
-        Section = FCString::Strcmp(Severity, TEXT("failed")) == 0 ? Failures : Warnings;
-        for (const FJJReviewCheckResult& Check : Bundle.Checks)
+        if (Shown < 20 && Add(CheckLine(Check)))
         {
-            if (Check.Status == Severity)
+            ++Shown;
+        }
+        else
+        {
+            ++Remaining.FindOrAdd(Check.Check);
+            if (Shown >= 20)
             {
-                if (bBudgetExhausted || CheckLines.FindOrAdd(Check.Check) >= LinesPerCheck)
-                {
-                    ++Omitted[Section];
-                    continue;
-                }
-                ++CheckLines.FindOrAdd(Check.Check);
-                Add([&]()
-                {
-                    const FString Message = OneLine(Check.Message, 100);
-                    FString Line = FString::Printf(TEXT("- %s %s %s %d-%df %.3f%s / %.3f"),
-                        Severity, *OneLine(Check.Check, 40), *OneLine(Check.Bone.ToString(), 40),
-                        Check.StartFrame, Check.EndFrame, Check.Measured, *OneLine(Check.Unit, 12),
-                        Check.Threshold);
-                    if (!Message.IsEmpty())
-                    {
-                        Line += TEXT(": ") + Message;
-                    }
-                    return Line;
-                });
+                ++Omitted[Section];
             }
         }
     }
-    Section = Warnings;
-    for (const FString& Warning : Bundle.Warnings)
+    for (const FJJReviewFinding& Finding : Active)
     {
-        Add([&]()
+        Section = Finding.Severity == TEXT("failed") ? Failures : Warnings;
+        if (Shown < 20 && Add(FindingLine(Finding)))
         {
-            return TEXT("- WARNING: ") + OneLine(Warning);
-        });
+            ++Shown;
+        }
+        else
+        {
+            ++Remaining.FindOrAdd(Finding.Check);
+            if (Shown >= 20)
+            {
+                ++Omitted[Section];
+            }
+        }
     }
-    Section = Other;
-    for (const FString& Legend : JJAnimReviewNotes::GroupLegend(Bundle.Annotations))
+    if (!Remaining.IsEmpty())
     {
-        Add([&]()
-        {
-            return TEXT("- group: ") + Legend;
-        });
+        Section = Other;
+        Add(TEXT("- 남은 지적: ") + CountByCheck(Remaining));
     }
-    if (Bundle.Images.Contains(TEXT("sheet.png")))
-    {
-        Add([]()
-        {
-            return FString(TEXT("Sheet: blue=left, red=right, green=center, yellow=annotation; front=mesh +Y (default yaw offset 90)."));
-        });
-    }
+    PendingHeader.Reset();
+
     const bool PreviousStates[] =
     {
         false, true
@@ -581,50 +932,85 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle)
         for (const FJJReviewAnnotation& Annotation : Bundle.Annotations)
         {
             const bool bOld = Annotation.AuthoredContentId != Bundle.ContentId || Annotation.AuthoredTake != Bundle.Take;
-            if (Annotation.Status == TEXT("open") && bOld == bPrevious)
+            if (Annotation.Status != TEXT("open") || bOld != bPrevious)
             {
-                Add([&]()
-                {
-                    return TEXT("- ") + JJAnimReviewNotes::AnnotationLine(Annotation)
-                        + (bOld ? TEXT(" [이전 버전에서 작성]") : TEXT(""));
-                });
-                for (const FString& Image : Annotation.Images)
-                {
-                    Add([&]()
-                    {
-                        return TEXT("  image (asset directory): ") + Image;
-                    });
-                }
-                for (const FJJReviewPoseDifference& Instruction : Annotation.PoseInstructions)
-                {
-                    Add([&]()
-                    {
-                        return FString::Printf(TEXT("  pose instruction %s %df %.3fcm %.3fdeg (signed parent-space delta in review.json annotation text)"),
-                            *OneLine(Instruction.Bone.ToString(), 40), Instruction.Frame,
-                            Instruction.TranslationCm, Instruction.RotationDegrees);
-                    });
-                }
+                continue;
             }
+            FString Note = TEXT("- ") + JJAnimReviewNotes::AnnotationLine(Annotation, MAX_int32);
+            if (bOld)
+            {
+                Note += TEXT(" [이전 버전에서 작성]");
+            }
+            for (const FString& Image : Annotation.Images)
+            {
+                Note += TEXT("\n  image (asset directory): ") + Image;
+            }
+            for (const FJJReviewPoseDifference& Instruction : Annotation.PoseInstructions)
+            {
+                Note += FString::Printf(TEXT("\n  pose instruction %s %df %.3fcm %.3fdeg (signed parent-space delta in review.json annotation text)"),
+                    *OneLine(Instruction.Bone.ToString(), 40), Instruction.Frame,
+                    Instruction.TranslationCm, Instruction.RotationDegrees);
+            }
+            Add(Note);
         }
         PendingHeader.Reset();
     }
+
     Section = Other;
-    for (const FJJReviewPoseDifference& Difference : Bundle.PoseDifferences)
+    if (InSource > 0)
     {
-        Add([&]()
+        Add(FString::Printf(TEXT("원본에도 있음: %d (%s)"), InSource, *CountByCheck(InSourceCounts)));
+    }
+    if (!Gone.IsEmpty())
+    {
+        const int32 Extra = FMath::Max(0, Gone.Num() - 10);
+        Gone.SetNum(FMath::Min(Gone.Num(), 10));
+        FString Line = TEXT("사라짐: ") + FString::Join(Gone, TEXT(", "));
+        if (Extra > 0)
         {
-            return FString::Printf(TEXT("- pose delta %s %df %.3fcm %.3fdeg"),
-                *OneLine(Difference.Bone.ToString(), 40), Difference.Frame,
-                Difference.TranslationCm, Difference.RotationDegrees);
-        });
+            Line += FString::Printf(TEXT(" 외 %d개"), Extra);
+            Omitted[Other] += Extra;
+        }
+        Add(Line);
+    }
+    Section = Warnings;
+    for (const FJJReviewCheckResult& Check : GeneralWarnings)
+    {
+        Add(CheckLine(Check));
+    }
+    for (const FString& Warning : Bundle.Warnings)
+    {
+        Add(TEXT("- WARNING: ") + OneLine(Warning));
+    }
+    Section = Other;
+    for (const FString& Legend : JJAnimReviewNotes::GroupLegend(Bundle.Annotations))
+    {
+        Add(TEXT("- group: ") + Legend);
+    }
+    if (Bundle.Images.Contains(TEXT("sheet.png")))
+    {
+        Add(TEXT("Sheet: blue=left, red=right, green=center, yellow=annotation; front=mesh +Y (default yaw offset 90)."));
     }
     for (const FString& Image : Bundle.Images)
     {
-        Add([&]()
-        {
-            return TEXT("- image: ") + OneLine(Image, 160);
-        });
+        Add(TEXT("- image: ") + OneLine(Image, 160));
     }
+
+    TArray<FJJReviewCheckResult> Differences = Bundle.TakeDifferences;
+    Differences.StableSort([](const FJJReviewCheckResult& A, const FJJReviewCheckResult& B)
+    {
+        return A.Measured > B.Measured;
+    });
+    if (!Differences.IsEmpty())
+    {
+        PendingHeader = TEXT("## 테이크 차이\n");
+        for (int32 Index = 0; Index < FMath::Min(3, Differences.Num()); ++Index)
+        {
+            Add(CheckLine(Differences[Index]));
+        }
+        Omitted[Other] += FMath::Max(0, Differences.Num() - 3);
+    }
+
     int64 TotalOmitted = 0;
     for (const int32 Count : Omitted)
     {

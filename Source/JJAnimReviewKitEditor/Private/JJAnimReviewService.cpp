@@ -7,6 +7,124 @@
 #include "Misc/DateTime.h"
 #include "JJAnimReviewEditing.h"
 #include "JJAnimReviewComparison.h"
+#include "JJAnimReviewFindings.h"
+
+namespace JJAnimReviewServicePrivate
+{
+    bool UpdateClip(const FJJAnimReviewRequest& Request, UAnimSequence* Animation,
+        FJJReviewClipInfo& Clip, FString& Error)
+    {
+        if (Request.Sources.IsSet())
+        {
+            Clip.Sources.Reset();
+            if (Request.Sources.GetValue() != TEXT("none"))
+            {
+                TArray<FString> Paths;
+                Request.Sources.GetValue().ParseIntoArray(Paths, TEXT(","), false);
+                if (Paths.IsEmpty())
+                {
+                    Error = TEXT("Sources requires one or more asset paths, or none");
+                    return false;
+                }
+                for (const FString& Path : Paths)
+                {
+                    FString Canonical;
+                    if (!JJAnimReviewEngineCompat::NormalizeAssetPath(Path, Canonical, Error))
+                    {
+                        return false;
+                    }
+                    UAnimSequence* Source = JJAnimReviewEngineCompat::LoadAnimation(Canonical, Error);
+                    if (!Source || Source == Animation)
+                    {
+                        if (Source == Animation)
+                        {
+                            Error = TEXT("An animation cannot be its own source: ") + Canonical;
+                        }
+                        return false;
+                    }
+                    Clip.Sources.AddUnique(Canonical);
+                }
+            }
+        }
+        if (Request.Loop.IsSet())
+        {
+            Clip.Loop = Request.Loop.GetValue();
+        }
+        if (Request.Skip.IsSet())
+        {
+            Clip.SkipChecks.Reset();
+            if (Request.Skip.GetValue() != TEXT("none"))
+            {
+                TArray<FString> Entries;
+                Request.Skip.GetValue().ParseIntoArray(Entries, TEXT(";"), false);
+                if (Entries.IsEmpty())
+                {
+                    Error = TEXT("Skip requires check:reason entries, or none");
+                    return false;
+                }
+                for (const FString& Entry : Entries)
+                {
+                    FJJReviewSkippedCheck Skip;
+                    if (!Entry.Split(TEXT(":"), &Skip.Check, &Skip.Reason))
+                    {
+                        Error = TEXT("Skip requires check:reason: ") + Entry;
+                        return false;
+                    }
+                    Skip.Check.TrimStartAndEndInline();
+                    Skip.Reason.TrimStartAndEndInline();
+                    Clip.SkipChecks.Add(MoveTemp(Skip));
+                }
+            }
+        }
+        return JJAnimReviewModel::ValidateClip(Clip, Clip.Asset, Error);
+    }
+
+    bool SameTopology(const FJJReviewPoseData& A, const FJJReviewPoseData& B)
+    {
+        return A.BoneNames == B.BoneNames && A.ParentIndices == B.ParentIndices;
+    }
+
+    TArray<FJJReviewFinding> SourceFindings(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
+        FJJReviewBundle& Bundle, const FJJReviewCheckContext& CurrentContext)
+    {
+        TArray<FJJReviewFinding> Findings;
+        for (const FString& Path : Bundle.Clip.Sources)
+        {
+            FString Error;
+            FString Canonical;
+            UAnimSequence* Source = nullptr;
+            if (JJAnimReviewEngineCompat::NormalizeAssetPath(Path, Canonical, Error))
+            {
+                Source = JJAnimReviewEngineCompat::LoadAnimation(Canonical, Error);
+            }
+            TArray<double> Times;
+            FJJReviewPoseData SourcePose;
+            FString ContentId;
+            if (!Source || Source == Animation
+                || !JJAnimReviewEngineCompat::GetSourceTimes(Source, Times, Error)
+                || !JJAnimReviewEngineCompat::Sample(Source, Times, SourcePose, Error)
+                || !JJAnimReviewModel::ComputeContentId(SourcePose, ContentId, Error)
+                || !SameTopology(Pose, SourcePose))
+            {
+                if (Error.IsEmpty())
+                {
+                    Error = TEXT("Same asset or bone names/order/hierarchy mismatch");
+                }
+                Bundle.Warnings.Add(TEXT("Source comparison skipped: ") + Path + TEXT(" | ") + Error);
+                continue;
+            }
+            if (static_cast<int64>(Pose.RateNumerator) * SourcePose.RateDenominator
+                != static_cast<int64>(SourcePose.RateNumerator) * Pose.RateDenominator)
+            {
+                Bundle.Warnings.Add(TEXT("Source sampling rate differs; pop depends on frame interval: ") + Path);
+            }
+            FJJReviewCheckContext Context = CurrentContext;
+            Context.bLooping = JJAnimReviewEngineCompat::IsLooping(Source) && CurrentContext.bLooping;
+            Findings.Append(JJAnimReviewFindings::Group(JJAnimReviewChecks::Evaluate(SourcePose, Bundle.ProfileSettings, Context)));
+        }
+        return Findings;
+    }
+}
 
 bool JJAnimReviewService::ReadLatest(const FString& Asset, FJJReviewBundle& Bundle,
     TArray<FJJReviewBundle>& Takes, FString& Error)
@@ -193,7 +311,8 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         return Response;
     }
     TArray<FJJReviewBundle> Takes;
-    if (!Store.ReadTakes(Takes, Response.Error))
+    FJJReviewClipInfo Clip;
+    if (!Store.ReadClip(Clip, Response.Error))
     {
         return Response;
     }
@@ -202,11 +321,16 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         return Response;
     }
+    if (!JJAnimReviewServicePrivate::UpdateClip(Request, Animation, Clip, Response.Error)
+        || !Store.ReadTakes(Takes, Response.Error))
+    {
+        return Response;
+    }
     FJJReviewBundle Bundle;
     Bundle.Asset = Asset;
-    Bundle.Profile = Profile;
+    Bundle.Clip = Clip;
     if (!JJAnimReviewEngineCompat::ResolveProfile(Animation, Profile, Bundle.ProfileSettings,
-        Bundle.bEstimatedProfile, Response.Error))
+        Bundle.bEstimatedProfile, Response.Error, &Bundle.Profile))
     {
         return Response;
     }
@@ -233,22 +357,21 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         }
     }
     FJJReviewCheckContext Context = JJAnimReviewEngineCompat::CheckContext(Animation, Bundle.ProfileSettings);
-    Context.bEstimatedProfile = Bundle.bEstimatedProfile;
+    Context.SkipChecks = Clip.SkipChecks;
+    if (Clip.Loop == TEXT("loop"))
+    {
+        Context.bLooping = true;
+    }
+    else if (Clip.Loop == TEXT("oneshot"))
+    {
+        Context.bLooping = false;
+    }
     Bundle.Checks = JJAnimReviewChecks::Evaluate(Pose, Bundle.ProfileSettings, Context);
     Bundle.Warnings.Append(Context.Warnings);
-    Bundle.CheckStatus = TEXT("passed");
-    for (const FJJReviewCheckResult& Result : Bundle.Checks)
-    {
-        if (Result.Status == TEXT("failed"))
-        {
-            Bundle.CheckStatus = TEXT("failed");
-            break;
-        }
-        if (Result.Status == TEXT("warning"))
-        {
-            Bundle.CheckStatus = TEXT("warning");
-        }
-    }
+    Bundle.Findings = JJAnimReviewFindings::Group(Bundle.Checks);
+    const TArray<FJJReviewFinding> Sources = JJAnimReviewServicePrivate::SourceFindings(Animation, Pose, Bundle, Context);
+    TArray<FJJReviewFinding> PreviousFindings;
+    const FJJReviewBundle* ComparedTake = nullptr;
     if (Bundle.bEstimatedProfile)
     {
         Bundle.Warnings.Add(TEXT("Estimated profile: verify foot/penetration bone names, ground height and thresholds."));
@@ -272,15 +395,23 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
             }
             else
             {
-                FJJReviewComparison Comparison = JJAnimReviewComparison::Compare(Pose, PreviousPose);
+                FJJReviewComparison Comparison = JJAnimReviewComparison::Compare(Pose, PreviousPose,
+                    10, 0.1, 0.5, Bundle.ProfileSettings.IgnoredBones);
                 Bundle.PoseDifferences = MoveTemp(Comparison.Maxima);
-                Bundle.Checks.Append(Comparison.Ranges);
+                Bundle.TakeDifferences = MoveTemp(Comparison.Ranges);
                 Bundle.Warnings.Append(Comparison.Warnings);
-                Bundle.Warnings.Add(TEXT("Compared with ") + Previous.Take + TEXT(" in component space; includes root motion. Maxima may occur at different frames."));
+                if (JJAnimReviewServicePrivate::SameTopology(Pose, PreviousPose))
+                {
+                    PreviousFindings = JJAnimReviewFindings::Group(JJAnimReviewChecks::Evaluate(PreviousPose, Bundle.ProfileSettings, Context));
+                    ComparedTake = &Previous;
+                    Bundle.Warnings.Add(TEXT("Compared with ") + Previous.Take + TEXT(" in component space; includes root motion. Maxima may occur at different frames."));
+                }
             }
         }
     }
-    if (!Store.Save(Bundle, Pose, Response.Error))
+    JJAnimReviewFindings::Compare(Bundle.Findings, Sources, ComparedTake ? &PreviousFindings : nullptr, ComparedTake, Bundle.Take);
+    Bundle.CheckStatus = JJAnimReviewFindings::CheckStatus(Bundle.Findings, Bundle.Checks);
+    if (!Store.SaveClip(Clip, Response.Error) || !Store.Save(Bundle, Pose, Response.Error))
     {
         return Response;
     }

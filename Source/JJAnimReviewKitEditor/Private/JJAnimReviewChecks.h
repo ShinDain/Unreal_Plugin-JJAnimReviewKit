@@ -24,7 +24,7 @@ struct FJJReviewSocket
 struct FJJReviewCheckContext
 {
     bool bLooping = false;
-    bool bEstimatedProfile = false;
+    TArray<FJJReviewSkippedCheck> SkipChecks;
     TArray<FJJReviewJoint> Joints;
     TArray<FJJReviewSocket> Sockets;
     TArray<FString> Warnings;

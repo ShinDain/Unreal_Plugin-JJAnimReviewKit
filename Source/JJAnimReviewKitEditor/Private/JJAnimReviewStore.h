@@ -7,10 +7,13 @@
 class FJJAnimReviewStore
 {
 public:
+    ~FJJAnimReviewStore();
     static bool ResolveOutputRoot(const FString& Requested, FString& Output, FString& Error);
     bool Open(const FString& OutputRoot, const FString& Asset, FString& Error);
     bool OpenReadOnly(const FString& OutputRoot, const FString& Asset, FString& Error);
     bool ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Error);
+    bool ReadClip(FJJReviewClipInfo& Clip, FString& Error) const;
+    bool SaveClip(const FJJReviewClipInfo& Clip, FString& Error) const;
     bool ReadPose(const FJJReviewBundle& Bundle, FJJReviewPoseData& Pose, FString& Error) const;
     bool Save(const FJJReviewBundle& Bundle, const FJJReviewPoseData& Pose, FString& Error);
     void Prune(const TArray<FJJReviewBundle>& Takes, TArray<FString>& Warnings);
@@ -19,6 +22,7 @@ public:
     FString GetTakeDirectory(const FString& Take) const;
 
 private:
+    void ReleaseWriteLock();
     bool Recover(const FString& Directory, FString& Error);
     bool IsOwnedTake(const FString& Directory) const;
     FString AssetDirectory;

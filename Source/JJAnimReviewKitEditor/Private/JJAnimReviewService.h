@@ -9,6 +9,9 @@ struct FJJAnimReviewRequest
     FString Asset;
     FString Profile;
     FString Output;
+    TOptional<FString> Sources;
+    TOptional<FString> Loop;
+    TOptional<FString> Skip;
     bool bCapture = false;
     FJJReviewCaptureSettings Capture;
 };

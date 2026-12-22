@@ -12,7 +12,7 @@
    ```
 
    대괄호는 선택 인자 표기다. `-Output`은 `Saved/JJAnimReview/` 아래 하위 폴더만 허용한다. 종료 코드: **0** = 실행 완료·실패 없음, **1** = 실행 완료·검사 실패 있음, **2** = 실행 오류(경로·프로필·저장소 문제). 파일을 열기 전에 종료 코드로 결과를 안다.
-3. `review.md`를 먼저 읽는다. 순서: 추정 프로필 경고 → 실패 → 경고 → 이번 지적 → 이전 지적(미해결) → 테이크 비교 → 이미지 경로 → 생략 수.
+3. `review.md`를 먼저 읽는다. 설정·원본·Loop·끈 검사 이유, 결과 합계, 고칠 것, 이번 지적·이전 지적(미해결), 원본에도 있음·사라짐, 경고·이미지, 테이크 차이 순서로 읽는다. 사용자 주석과 아직 남은 실패를 우선 반영한다.
 4. 수치·주석 전체가 필요할 때만 `review.json`, 포즈 원본이 필요할 때만 `pose.json`(크다, 수 MB)을 읽는다.
 5. 승인된 작성 도구로 수정하고 같은 명령으로 다시 검사한다. 실패가 사라지고 사용자 주석이 모두 해결될 때까지 반복한다.
 
@@ -22,37 +22,73 @@
 |---|---|---|
 | `foot_sliding` | 바닥 기준 높이 차이 3cm 이하·수직 속도 10cm/s 이하인 접지 발의 수평 이동 | 2 cm |
 | `penetration` | 관통 검사 본이 바닥 − 허용치보다 낮음 | 1 cm |
-| `pop` | 본 각도 변화의 급변 | 45 deg |
+| `pop` | 직전 속도로 예측한 포즈와 실제 포즈의 차이(각도와 이동) | 45 deg, 10 cm |
 | `joint_limits` | PhysicsAsset 제약 각도 초과(있을 때만, swing/twist 근사) | 5 deg 여유 |
 | `root_discontinuity` | 프레임 간 루트 이동 급변 | 10 cm |
 | `loop_mismatch` | 루프 에셋의 처음·끝 포즈 차이 | 2 cm |
 | `socket_drift` | 프로필에 지정한 소켓·본 쌍의 거리 변화 | 2 cm |
 
-- 프로필이 없으면 본 이름(foot/ball, hand/palm)으로 추정하고 맨 위에 "추정 프로필" 경고가 붙는다. 추정 결과의 실패는 **오탐일 수 있다**. 같은 실패가 반복되면 사용자에게 `JJAnimReviewProfile` DataAsset(스켈레톤, 발 본, 바닥 높이, 소켓 쌍, 임계값)을 만들어 달라고 요청한다. 프로필을 직접 만들거나 저장하지 않는다.
-- `joint_limits`는 PhysicsAsset 제약을 swing/twist로 근사하며 Free·Locked 축은 제외한다. 추정 프로필에서는 초과 결과가 warning이고 명시 프로필에서만 failed다. 메시지의 axis·angle·limit·motion으로 판단하며 경계값 근처는 시트나 사용자 판단으로 확인한다.
-- 추정 프로필의 접지는 발 본별 클립 최저 Z를 바닥으로 사용하고 수평 속도 상한 `EstimatedContactMaxHorizontalSpeedCmPerSecond`(기본 50cm/s)으로 빠른 스윙을 제외한다. 수평 속도를 10cm/s 이하로 제한하지 않으므로 15cm/s 미끄러짐도 접지로 검출할 수 있다. 명시 프로필의 바닥·접지 동작은 유지한다.
+- 설정 우선순위는 `-Profile` DataAsset → 스켈레톤별 JSON → 본 이름 추정이다. 추정 결과에는 경고가 붙고 오탐일 수 있다. DataAsset 프로필은 직접 만들거나 저장하지 않는다. AI는 아래 설정 JSON을 작성할 수 있다.
+- `joint_limits`는 PhysicsAsset 제약을 swing/twist로 근사하며 Free·Locked 축은 제외한다. 검사별 `severity`가 failed 또는 warning을 정한다. 추정 프로필의 joint_limits 기본값은 warning이다. 메시지의 axis·angle·limit·motion을 확인한다.
+- `bGroundFromClip`이 true이면 발 본별 클립 최저 Z와 수평 속도 상한 `EstimatedContactMaxHorizontalSpeedCmPerSecond`(기본 50cm/s)을 접지에 적용한다. 추정 프로필은 true다. false이면 설정된 바닥 높이와 수직 속도 기준을 쓴다.
 - 검사는 앞 10000 샘플까지만 계산한다(경고로 표시). 내용 식별과 루프 끝점은 전체 포즈를 쓴다.
+
+## 클립 정보와 캐릭터별 설정
+
+모캡에서 새 AnimSequence를 만들었다면 첫 검사부터 원본을 지정한다. 예시는 PowerShell에서 실행한다. Git Bash에서는 /Game 경로의 자동 변환을 피하도록 `MSYS_NO_PATHCONV=1`을 설정한다.
+
+```text
+UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/Edited.Edited -Sources="/Game/Mocap/A.A,/Game/Mocap/B.B" -Loop=oneshot -Skip="foot_sliding:매달린 자세;penetration:공중 동작" -nullrhi -unattended -nosplash
+```
+
+- `-Sources=none`으로 원본 목록을 비운다. 원본은 로드 가능한 AnimSequence이며 자기 자신을 가리킬 수 없다.
+- `-Loop=auto`는 에셋의 bLoop, `loop`는 항상 루프 검사, `oneshot`은 루프 검사 생략이다.
+- `-Skip=none`으로 끈 검사 목록을 비운다. 검사 ID마다 이유를 적는다.
+- 각 값은 에셋 폴더(`-Output` 사용 시 해당 출력)의 `clip.json` v1에 저장된다. 인자를 생략하면 저장값을 유지한다. 콘솔·Python·툴바도 저장값을 사용한다. 파일은 커맨드렛으로 변경한다.
+- 설정 파일은 플러그인 `ReviewProfiles/<스켈레톤 이름>_<해시6>.json`이다. 해시는 소문자 스켈레톤 오브젝트 경로 UTF-8의 MD5 앞 6자리이며 이름의 영숫자 외 문자는 `_`로 바꾼다. `SK_UEFN_Mannequin_d70fe3.json`을 참고한다.
+
+```json
+{
+  "schemaVersion": 1,
+  "skeleton": "/Game/Characters/SK_Character.SK_Character",
+  "settings": {
+    "bGroundFromClip": true,
+    "footBones": ["foot_l", "foot_r"],
+    "ignoredBones": ["ik_*", "*_twist_*"],
+    "checks": { "joint_limits": { "severity": "warning" } }
+  }
+}
+```
+
+설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·loop_mismatch·joint_limits의 자식 본·테이크 차이를 제외한다. 직접 지정한 발·관통·소켓 쌍은 검사한다.
+
+## 실패 판정과 알려진 한계
+
+- 본이 있는 검사 지적을 (검사, 본, 단위, 축)으로 묶고 최대값을 비교한다. 원본들 중 최대값보다 10% 초과이고 동시에 0.5cm 또는 3deg 초과인 경우, 또는 원본에 없던 지적을 실패/경고에 반영한다. 본 이름 없는 실패·경고도 반영된다. 원본에 있던 지적은 합계로 접는다. 유효한 원본이 없으면 모든 지적을 반영한다.
+- 직전 테이크 역시 현재 설정으로 다시 검사하므로 새로·나빠짐·나아짐·그대로·사라짐을 확인할 수 있다. 기존 실패가 그대로이면 계속 실패다. 최초 지적 테이크도 남긴다.
+- 본·검사·단위·축별 최대값을 비교하므로 사용하지 않은 원본 구간의 문제도 기준이 된다. 다른 프레임에 생긴 문제도 그 최대값보다 나쁘지 않으면 접힌다. 원본이 임계값 바로 아래라면 작은 악화도 새 실패가 될 수 있다.
+- pop은 샘플 프레임 간격의 영향을 받는다. 원본과 샘플링 속도가 다르면 review.md에 경고한다. 읽지 못한 원본 또는 본 이름·순서·부모 구성이 다른 원본은 비교에서 제외한다. 루프 원본만 루프 검사 기준에 사용한다.
 
 ## 테이크와 주석 규칙
 
 - 테이크 = 애니메이션 내용 버전(`pose_md5_v2` 포즈 해시). 내용이 같으면 최신 테이크를 갱신하고, 바뀌면 새 테이크(`take_2` …)를 만든다. 수정 없이 반복 검사해도 테이크가 늘지 않는다.
 - 사용자 주석은 시작~끝 프레임·본/그룹/여러 본·방향(월드 축 ±X/±Y/±Z, little/much)·텍스트, 포즈 지시(본별 로컬 회전·이동 차이)를 가진다. 새 테이크가 생기면 열린 주석이 "이전 버전에서 작성" 표시로 넘어온다. `review.md`의 "이전 지적(미해결)"은 아직 사용자가 해결 표시하지 않은 것이다. 해결 표시는 사용자만 한다(에디터 주석 탭).
 - 보존 기본 10개. 최신 테이크와, 최신 테이크에 열린 주석의 작성 테이크는 지우지 않는다.
-- 이전 테이크가 있으면 `review.md`에 본별 최대 차이 상위 10개와 차이가 큰 프레임 구간이 붙는다(0.1cm / 0.5deg 미만 무시). 이전 테이크가 v1 해시면 비교를 건너뛴다(두 번 실행해 v2 테이크 두 개를 만든 뒤 비교된다).
+- 이전 테이크가 있으면 `review.md`에 차이가 큰 구간 3개를 표시한다. `review.json`의 `takeDifferences`와 `poseDifferences`에 상세 비교가 남는다(0.1cm / 0.5deg 미만 무시). 이전 테이크가 v1 해시면 비교를 건너뛴다.
 - U-R1R4-4=A: 테이크 비교는 정보용 warning이며 `CheckStatus`와 종료 코드에 반영하지 않는다. 비교 구간은 본당 3개·전체 50개까지 기록하고 초과 구간 수를 경고로 요약한다. 이전 포즈를 읽지 못하면 `Comparison skipped: <이유>`를 남기고 새 리뷰를 저장한다. 이전 테이크는 비교 때문에 수정하지 않는다. 고스트 선택 목록에서는 v1을 제외한다.
 - 해결된 이월 주석을 수정해도 해결 상태는 유지한다. 포즈 지시는 부모 공간의 `parent-space delta`이며 루트는 컴포넌트 공간을 쓴다.
 - `.transaction` 파일이 있는 테이크는 읽지 않는다. 같은 명령을 다시 실행하면 저장소가 복구한다. 손상 오류가 반복되면 오류가 가리키는 테이크 폴더를 원본 보존한 채 에셋 폴더 밖으로 옮기고 다시 실행한다.
 
 ## 토큰 절약 규칙
 
-- R5 review.json/pose.json은 schema v2다. 기본 경로는 `Saved/JJAnimReview/<에셋 이름>_<소문자 경로 MD5 앞6>/take_1/`이고 숫자로 최신을 고른다. 이름 대소문자는 유지하며 영숫자 외 문자는 `_`다. 예전 긴 폴더·0 채움 take를 읽거나 정리하지 않는다.
+- review.json은 schema v3, pose.json은 v2다. v2 리뷰는 읽을 때 메모리에서 보완하고 실제 다시 저장하는 테이크만 v3가 된다. 기본 경로는 `Saved/JJAnimReview/<에셋 이름>_<소문자 경로 MD5 앞6>/take_1/`이고 숫자로 최신을 고른다. 이름 대소문자는 유지하며 영숫자 외 문자는 `_`다. 예전 긴 폴더·0 채움 take를 읽거나 정리하지 않는다.
 - `4–12f [왼팔] +Z little ...`은 4~12프레임 구간이다. `8f`는 단일이다. 그룹 범례는 검사 결과 뒤에 한 번 나오며 본 목록은 주석 작성 당시의 사본이다. 같은 그룹 이름의 서로 다른 사본이 있으면 범례는 합집합이며 개별 사본은 review.json의 `annotations[].bones`로 확인한다. 그룹 파일을 고쳐 과거 주석을 재해석하지 않는다.
 - 시트의 선은 미리보기 메시 LOD0의 스킨 가중치 본만 가장 가까운 가중치 조상과 연결한다(메시 정보가 없으면 모든 본). 포즈 원본·검사·차이 수치는 전체 본을 유지한다. 색은 파랑=왼쪽, 빨강=오른쪽, 초록=가운데, 노랑=그 프레임의 주석 대상이다. `front-relative yaw 0`이 정면이며 마지막 행은 elevated다. 그룹 메시 칠하기는 사용자 화면 전용으로 시트에 포함되지 않는다.
 - 첨부 이미지는 `annotations[].images`의 에셋 폴더 기준 `notes/<id>/<file>` 상대 경로다. review.md에는 경로만 나오며, 설명만으로 부족할 때만 연다. 이월은 같은 파일을 참조하므로 take 밖의 notes를 옮기거나 임의로 정리하지 않는다. 사용자 그룹을 공유할 때 플러그인의 BoneGroups 파일도 함께 보존한다.
 - 편집 뒤 재생성 전 주석 저장은 거부된다. 포즈·Notify 시작 시각은 take 식별에 포함되고, 커브·Notify 이름 자체는 포함하지 않는다. 일반 순서는 리뷰 묶음 생성 → 탭 새로고침 → 주석이다.
 
 - `review.md`(최대 6000 UTF-8 바이트)만으로 판단할 수 있으면 다른 파일을 열지 않는다.
-- 검사별 실패·경고 줄은 합쳐서 5줄까지 표시한다. 예산을 넘으면 이후 항목은 문자열 생성 없이 생략 수만 세며 전체 결과는 JSON에 남긴다. 통과 합계 옆에 skipped 검사 이름·개수를 표시한다.
+- 고칠 것은 실패 우선, 임계값 대비 비율이 큰 순서로 최대 20줄까지 표시한다. 주석은 문장을 자르지 않으며 예산을 넘는 항목을 생략하고 다음 항목을 시도한다. 생략 수와 전체 결과는 JSON으로 확인한다. 통과 합계 옆에 skipped 검사 이름·개수를 표시한다.
 - 이미지(`sheet.png`)는 **사용자가 연기·느낌 판단을 요청했을 때만** 연다. 기계적 오류는 숫자로 판단한다.
 - 컨택트 시트는 GUI 에디터에서만 만들어진다. 커맨드렛에서 `-Sheet`를 주면 시트를 건너뛰고 이유가 경고에 남는다. 시트가 필요하면 사용자에게 에디터 툴바 "리뷰 묶음 만들기"를 눌러 달라고 요청한다.
 - 시트의 정면은 UE 마네킹의 메시 +Y를 가정한다(`ForwardYawOffset=90` 기본). 명시 프로필의 `Settings.ForwardYawOffset`으로 덮어쓴다. `YawDegrees`는 그 정면 기준 각도이며 마지막 각도는 항상 elevated다. 각도가 하나면 그 한 장도 elevated다.
@@ -60,7 +96,7 @@
 ## 다른 진입점
 
 - 에디터 콘솔: `JJAnimReview.Create <AnimSequence> [Profile or -] [Output]`(검사만), `JJAnimReview.Sheet <AnimSequence> [Profile or -] [Output]`(검사 + 시트).
-- 에디터 Python(게임 스레드): `unreal.JJAnimReviewLibrary.create_review(asset, profile, output)`, `create_review_with_sheet(asset, profile, output, settings)` → (종료 코드, 테이크 폴더, 오류).
+- 에디터 Python(게임 스레드): `unreal.JJAnimReviewLibrary.create_review(asset, profile, output)`, `create_review_with_sheet(asset, profile, output, settings)` → (종료 코드, 테이크 폴더, 오류). asset·profile·output은 경로 문자열이다.
 - 애니메이션 에디터 툴바: "리뷰 묶음 만들기"(검사 + 시트), "리뷰 주석"(주석 탭).
 
 주석 탭과 고스트는 기본 출력 폴더(`-Output` 없음)의 리뷰 묶음만 읽는다. 유지보수는 `AGENTS.md`, 엔진 가정은 `PORTING.md`를 따른다.

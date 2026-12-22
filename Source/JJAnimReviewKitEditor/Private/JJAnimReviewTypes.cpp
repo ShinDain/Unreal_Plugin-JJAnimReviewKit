@@ -53,6 +53,8 @@ FJJReviewProfileSettings::FJJReviewProfileSettings()
 FJJReviewProfileSettings FJJReviewProfileSettings::Estimate(const TArray<FName>& BoneNames)
 {
     FJJReviewProfileSettings Result;
+    Result.bGroundFromClip = true;
+    Result.Checks.FindChecked(TEXT("joint_limits")).Severity = TEXT("warning");
     for (const FName Bone : BoneNames)
     {
         const FString Name = Bone.ToString().ToLower();

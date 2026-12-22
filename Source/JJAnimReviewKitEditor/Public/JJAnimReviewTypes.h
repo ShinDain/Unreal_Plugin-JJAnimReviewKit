@@ -202,12 +202,96 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnnotation
 };
 
 USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewSkippedCheck
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Check;
+
+    UPROPERTY()
+    FString Reason;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewClipInfo
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    int32 SchemaVersion = 1;
+
+    UPROPERTY()
+    FString Asset;
+
+    UPROPERTY()
+    TArray<FString> Sources;
+
+    UPROPERTY()
+    FString Loop = TEXT("auto");
+
+    UPROPERTY()
+    TArray<FJJReviewSkippedCheck> SkipChecks;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewFinding
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Check;
+
+    UPROPERTY()
+    FName Bone;
+
+    UPROPERTY()
+    FString Unit;
+
+    UPROPERTY()
+    FString Axis;
+
+    UPROPERTY()
+    FString Severity;
+
+    UPROPERTY()
+    int32 RangeCount = 0;
+
+    UPROPERTY()
+    int32 PeakStartFrame = 0;
+
+    UPROPERTY()
+    int32 PeakEndFrame = 0;
+
+    UPROPERTY()
+    double Measured = 0.0;
+
+    UPROPERTY()
+    double Threshold = 0.0;
+
+    UPROPERTY()
+    double SourceMeasured = -1.0;
+
+    UPROPERTY()
+    double PreviousMeasured = -1.0;
+
+    UPROPERTY()
+    FString State;
+
+    UPROPERTY()
+    FString FirstSeenTake;
+
+    UPROPERTY()
+    bool bInSource = false;
+};
+
+USTRUCT()
 struct JJANIMREVIEWKITEDITOR_API FJJReviewBundle
 {
     GENERATED_BODY()
 
     UPROPERTY()
-    int32 SchemaVersion = 2;
+    int32 SchemaVersion = 3;
 
     UPROPERTY()
     FString Asset;
@@ -244,6 +328,15 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBundle
 
     UPROPERTY()
     TArray<FJJReviewCheckResult> Checks;
+
+    UPROPERTY()
+    FJJReviewClipInfo Clip;
+
+    UPROPERTY()
+    TArray<FJJReviewFinding> Findings;
+
+    UPROPERTY()
+    TArray<FJJReviewCheckResult> TakeDifferences;
 
     UPROPERTY()
     TArray<FJJReviewAnnotation> Annotations;

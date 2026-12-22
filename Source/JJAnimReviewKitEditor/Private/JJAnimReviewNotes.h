@@ -96,7 +96,7 @@ namespace JJAnimReviewNotes
     bool IsSafeImagePath(const FString& Path);
     TArray<FName> Targets(const FJJReviewAnnotation& Note);
     FString RangeText(const FJJReviewAnnotation& Note);
-    FString AnnotationLine(const FJJReviewAnnotation& Note);
+    FString AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit = 160);
     TArray<FString> GroupLegend(const TArray<FJJReviewAnnotation>& Notes);
     TArray<FString> UnreferencedImageFolders(const TArray<FString>& Folders, const TArray<FJJReviewBundle>& Remaining);
     FString InferSide(const TArray<FName>& Bones);

@@ -20,6 +20,19 @@ int32 UJJAnimReviewCommandlet::Main(const FString& Params)
     FParse::Value(*Params, TEXT("Asset="), Request.Asset);
     FParse::Value(*Params, TEXT("Profile="), Request.Profile);
     FParse::Value(*Params, TEXT("Output="), Request.Output);
+    FString Value;
+    if (FParse::Value(*Params, TEXT("Sources="), Value, false))
+    {
+        Request.Sources = Value;
+    }
+    if (FParse::Value(*Params, TEXT("Loop="), Value, false))
+    {
+        Request.Loop = Value;
+    }
+    if (FParse::Value(*Params, TEXT("Skip="), Value, false))
+    {
+        Request.Skip = Value;
+    }
     Request.bCapture = FParse::Param(*Params, TEXT("Sheet"));
     const FJJAnimReviewResponse Response = JJAnimReviewService::Run(Request);
     if (Response.ExitCode == 2)

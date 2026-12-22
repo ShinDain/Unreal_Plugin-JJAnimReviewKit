@@ -44,7 +44,8 @@ namespace JJAnimReviewEngineCompat
     bool NormalizeAssetPath(const FString& Input, FString& ObjectPath, FString& Error);
     UAnimSequence* LoadAnimation(const FString& ObjectPath, FString& Error);
     bool ResolveProfile(UAnimSequence* Animation, const FString& ProfilePath,
-        FJJReviewProfileSettings& Settings, bool& bEstimated, FString& Error);
+        FJJReviewProfileSettings& Settings, bool& bEstimated, FString& Error, FString* ResolvedProfile = nullptr);
+    bool IsLooping(UAnimSequence* Animation);
     bool GetSourceTimes(UAnimSequence* Animation, TArray<double>& Times, FString& Error);
     bool Sample(UAnimSequence* Animation, const TArray<double>& Times,
         FJJReviewPoseData& Output, FString& Error);

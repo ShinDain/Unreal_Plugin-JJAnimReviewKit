@@ -1,6 +1,7 @@
 #include "JJAnimReviewComparison.h"
 
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewFindings.h"
 
 FTransform JJAnimReviewComparison::AtTime(const FJJReviewPoseData& Pose, int32 Bone, double Time)
 {
@@ -37,7 +38,8 @@ FTransform JJAnimReviewComparison::AtTime(const FJJReviewPoseData& Pose, int32 B
 }
 
 FJJReviewComparison JJAnimReviewComparison::Compare(const FJJReviewPoseData& Current,
-    const FJJReviewPoseData& Previous, int32 TopCount, double TranslationThreshold, double RotationThreshold)
+    const FJJReviewPoseData& Previous, int32 TopCount, double TranslationThreshold, double RotationThreshold,
+    const TArray<FString>& IgnoredBones)
 {
     FJJReviewComparison Result;
     FString Id;
@@ -68,6 +70,10 @@ FJJReviewComparison JJAnimReviewComparison::Compare(const FJJReviewPoseData& Cur
     }
     for (int32 B = 0; B < Current.BoneNames.Num(); ++B)
     {
+        if (JJAnimReviewFindings::IsIgnoredBone(Current.BoneNames[B], IgnoredBones))
+        {
+            continue;
+        }
         FJJReviewPoseDifference Max;
         Max.Bone = Current.BoneNames[B];
         double BestScore = 0;

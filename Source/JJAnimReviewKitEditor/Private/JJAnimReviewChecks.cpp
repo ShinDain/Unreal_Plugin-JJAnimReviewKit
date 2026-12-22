@@ -1,5 +1,6 @@
 #include "JJAnimReviewChecks.h"
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewFindings.h"
 
 namespace JJAnimReviewChecksPrivate
 {
@@ -80,16 +81,35 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
         {
             if (Value > Limit)
             {
-                Add(Results, Key, TEXT("failed"), Name, First, Last, Value, Limit, Unit, TEXT(""));
+                Add(Results, Key, Entry.Value.Severity, Name, First, Last, Value, Limit, Unit, TEXT(""));
             }
         };
         auto Warn = [&](const FString& Message)
         {
             Add(Results, Key, TEXT("warning"), NAME_None, 0, 0, 0, Limit, TEXT(""), Message);
         };
+        const FJJReviewSkippedCheck* Skip = Context.SkipChecks.FindByPredicate([&](const FJJReviewSkippedCheck& Item)
+        {
+            return FName(*Item.Check) == Entry.Key;
+        });
+        if (Skip)
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), Skip->Reason);
+            continue;
+        }
         if (!Entry.Value.bEnabled)
         {
             Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("Disabled by profile"));
+            continue;
+        }
+        if (Key == TEXT("loop_mismatch") && !Context.bLooping)
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("Loop check disabled for this clip"));
+            continue;
+        }
+        if (Key == TEXT("socket_drift") && Profile.SocketBonePairs.IsEmpty())
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("No configured socket pairs"));
             continue;
         }
         if (!FMath::IsFinite(Limit) || Limit < 0 || Count < 2)
@@ -115,7 +135,7 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                 int32 ContactStart = INDEX_NONE;
                 FVector Anchor = FVector::ZeroVector;
                 double GroundHeight = Profile.GroundHeightCm;
-                if (Context.bEstimatedProfile && Key == TEXT("foot_sliding"))
+                if (Profile.bGroundFromClip && Key == TEXT("foot_sliding"))
                 {
                     GroundHeight = Bone(Pose.Samples[0], B).GetTranslation().Z;
                     for (const FJJReviewPoseSample& Sample : Pose.Samples)
@@ -139,7 +159,7 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                         ? FVector::Dist2D(P, Bone(Pose.Samples[I - 1], B).GetTranslation()) / Dt : 0;
                     if (FMath::Abs(P.Z - GroundHeight) <= Profile.ContactHeightCm
                         && VerticalSpeed <= Profile.ContactSpeedCmPerSecond
-                        && (!Context.bEstimatedProfile
+                        && (!Profile.bGroundFromClip
                             || HorizontalSpeed <= Profile.EstimatedContactMaxHorizontalSpeedCmPerSecond))
                     {
                         if (ContactStart == INDEX_NONE)
@@ -161,6 +181,10 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
             const int32 Bones = Key == TEXT("pop") ? Pose.BoneNames.Num() : 1;
             for (int32 B = 0; B < Bones; ++B)
             {
+                if (Key == TEXT("pop") && JJAnimReviewFindings::IsIgnoredBone(Pose.BoneNames[B], Profile.IgnoredBones))
+                {
+                    continue;
+                }
                 for (int32 I = 2; I < Count; ++I)
                 {
                     const auto& A = Pose.Samples[I - 2];
@@ -187,7 +211,7 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                         const FJJReviewCheckSettings* Linear = Profile.Checks.Find(TEXT("root_discontinuity"));
                         if (Linear && PositionJump > Linear->Threshold)
                         {
-                            Add(Results, Key, TEXT("failed"), Pose.BoneNames[B], Z.SourceFrame, Z.SourceFrame,
+                            Add(Results, Key, Entry.Value.Severity, Pose.BoneNames[B], Z.SourceFrame, Z.SourceFrame,
                                 PositionJump, Linear->Threshold, TEXT("cm"), TEXT("Linear velocity impulse"));
                         }
                     }
@@ -200,35 +224,32 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
         }
         else if (Key == TEXT("loop_mismatch"))
         {
-            if (!Context.bLooping)
+            for (int32 B = 0; B < Pose.BoneNames.Num(); ++B)
             {
-                Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("Asset is not marked looping"));
-            }
-            else
-            {
-                for (int32 B = 0; B < Pose.BoneNames.Num(); ++B)
+                if (JJAnimReviewFindings::IsIgnoredBone(Pose.BoneNames[B], Profile.IgnoredBones))
                 {
-                    // Local pose isolates intended root travel from articulation at the seam.
-                    FTransform A = Bone(Pose.Samples[0], B);
-                    FTransform Z = Bone(Pose.Samples.Last(), B);
-                    const int32 Parent = Pose.ParentIndices[B];
-                    if (Parent != INDEX_NONE)
-                    {
-                        A = A.GetRelativeTransform(Bone(Pose.Samples[0], Parent));
-                        Z = Z.GetRelativeTransform(Bone(Pose.Samples.Last(), Parent));
-                        Report(Pose.BoneNames[B], 0, Pose.Samples.Last().SourceFrame,
-                            FVector::Distance(A.GetTranslation(), Z.GetTranslation()), TEXT("cm"));
-                    }
-                    Report(Pose.BoneNames[B], 0, Pose.Samples.Last().SourceFrame,
-                        Angle(A.GetRotation(), Z.GetRotation()), TEXT("deg"));
+                    continue;
                 }
+                // Local pose isolates intended root travel from articulation at the seam.
+                FTransform A = Bone(Pose.Samples[0], B);
+                FTransform Z = Bone(Pose.Samples.Last(), B);
+                const int32 Parent = Pose.ParentIndices[B];
+                if (Parent != INDEX_NONE)
+                {
+                    A = A.GetRelativeTransform(Bone(Pose.Samples[0], Parent));
+                    Z = Z.GetRelativeTransform(Bone(Pose.Samples.Last(), Parent));
+                    Report(Pose.BoneNames[B], 0, Pose.Samples.Last().SourceFrame,
+                        FVector::Distance(A.GetTranslation(), Z.GetTranslation()), TEXT("cm"));
+                }
+                Report(Pose.BoneNames[B], 0, Pose.Samples.Last().SourceFrame,
+                    Angle(A.GetRotation(), Z.GetRotation()), TEXT("deg"));
             }
         }
         else if (Key == TEXT("socket_drift"))
         {
-            if (Context.Sockets.Num() != Profile.SocketBonePairs.Num() || Context.Sockets.IsEmpty())
+            if (Context.Sockets.Num() != Profile.SocketBonePairs.Num())
             {
-                Warn(TEXT("No socket pairs or some socket/bone bindings could not be resolved"));
+                Warn(TEXT("Some socket/bone bindings could not be resolved"));
             }
             for (const FJJReviewSocket& Socket : Context.Sockets)
             {
@@ -261,6 +282,10 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
             }
             for (const FJJReviewJoint& Joint : Context.Joints)
             {
+                if (JJAnimReviewFindings::IsIgnoredBone(Joint.Child, Profile.IgnoredBones))
+                {
+                    continue;
+                }
                 const int32 C = Pose.BoneNames.IndexOfByKey(Joint.Child);
                 const int32 P = Pose.BoneNames.IndexOfByKey(Joint.Parent);
                 if (C == INDEX_NONE || P == INDEX_NONE)
@@ -294,7 +319,7 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                             {
                                 TMap<int32, int32>& LastResultByAxis = LastResultByBoneAxis.FindOrAdd(Joint.Child);
                                 const int32* PreviousIndex = LastResultByAxis.Find(K);
-                                const int32 ResultIndex = Add(Results, Key, Context.bEstimatedProfile ? TEXT("warning") : TEXT("failed"),
+                                const int32 ResultIndex = Add(Results, Key, Entry.Value.Severity,
                                     Joint.Child, S.SourceFrame, S.SourceFrame, Excess, Limit, TEXT("deg"),
                                     FString::Printf(TEXT("axis=%s angle=%.3fdeg limit=%.3fdeg motion=%d (limited)"),
                                         Axes[K], Measured, Bound, Joint.Motion[K]),
@@ -313,6 +338,13 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
         if (Results.Num() == Before)
         {
             Add(Results, Key, TEXT("passed"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT(""));
+        }
+    }
+    for (const FJJReviewSkippedCheck& Skip : Context.SkipChecks)
+    {
+        if (!Profile.Checks.Contains(FName(*Skip.Check)))
+        {
+            Add(Results, Skip.Check, TEXT("skipped"), NAME_None, 0, 0, 0, 0, TEXT(""), Skip.Reason);
         }
     }
     return Results;

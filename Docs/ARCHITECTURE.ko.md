@@ -1,8 +1,8 @@
 # JJAnimReviewKit 구현과 구조
 
-UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-11-08의 현재 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
+UE 5.8 / Win64 Editor 전용 AnimSequence 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-22 R8 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R6의 검사·시트·주석·그룹·포즈 지시·비교를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다. 실행 검증 범위는 끝의 "유지보수와 검증 경계"에 적는다.
+R0~R8의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
@@ -12,7 +12,7 @@ R0~R6의 검사·시트·주석·그룹·포즈 지시·비교를 구현했다. 
 flowchart TD
     Entry[Commandlet / Console / Blueprint·Python / Persona 툴바] --> Service[JJAnimReviewService::Run]
     Service --> Engine[EngineCompat: 에셋·프로필·CPU 포즈]
-    Service --> Model[Model / Checks / Comparison]
+    Service --> Model[Model / Checks / Findings / Comparison]
     Service --> Store[Store: 잠금·복구·저장·보존]
     Service --> Capture[CaptureCompat / Sheet]
     UI[주석 탭] --> Edit[ReadLatest / EditAnnotation / ReadTakePose]
@@ -22,7 +22,7 @@ flowchart TD
 
 | 진입점 | 동작 |
 |---|---|
-| `UJJAnimReviewCommandlet::Main` | Asset·Profile·Output·Sheet 인자 해석, 서비스 종료 코드 전달 |
+| `UJJAnimReviewCommandlet::Main` | Asset·Profile·Output·Sheet·Sources·Loop·Skip 인자 해석, 서비스 종료 코드 전달 |
 | `JJAnimReview.Create` / `JJAnimReview.Sheet` | 콘솔 인자를 요청으로 변환 |
 | `UJJAnimReviewLibrary` | Blueprint/Python용 동기 wrapper와 out 결과 |
 | Persona 툴바 | 현재 AnimSequence로 기본 출력·프로필 없는 capture 요청 |
@@ -40,6 +40,7 @@ flowchart TD
 | `Private/JJAnimReviewService.*` | 요청 검증과 분석·저장·캡처 순서 |
 | `Private/JJAnimReviewModel.*` | 내용 해시·테이크 선택·직렬화·Markdown 요약 |
 | `Private/JJAnimReviewChecks.*` | 포즈 DTO 기반 수치 검사 |
+| `Private/JJAnimReviewFindings.*` | 검사 지적 묶기·원본/직전 비교·실패 판정·무시 본 패턴 |
 | `Private/JJAnimReviewComparison.*` | 시간 대응 포즈 비교와 차이 구간 |
 | `Private/JJAnimReviewEditing.*` | 주석 변경·로컬 포즈 지시 후보 계산과 필터 후 설명문 생성 |
 | `Private/JJAnimReviewStore.*` | 출력 경계·잠금·transaction·복구·보존 |
@@ -50,17 +51,17 @@ flowchart TD
 
 Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한다. 서비스 요청이 파일 저장소 잠금의 수명을 가진다. AnimSequence와 프로필은 입력이며 수정·저장하지 않는다. 렌더용 preview scene과 컴포넌트는 캡처 경로가, 주석 탭의 표시 자원은 탭이 관리한다.
 
-영속 상태의 원본은 take의 `review.json`이다. `review.md`는 파생 요약이고 `pose.json`은 전체 포즈다. 서비스 실행에는 상시 Tick이 없지만 GUI 주석·고스트 표시 중에는 preview scene PostTick callback을 사용한다. 탭 종료·표시 정리 시 연결을 해제한다.
+테이크 영속 상태는 `review.json`이 소유한다. `review.md`는 파생 요약이고 `pose.json`은 전체 포즈다. `clip.json`은 에셋별 원본·Loop·SkipChecks를 Store가 소유하고 각 리뷰에 Clip 사본을 기록한다. 스켈레톤 설정 파일은 읽기 전용이며 EngineCompat가 경로를 정하고 Model이 기본값 병합·검증을 한다. 서비스 실행에는 상시 Tick이 없지만 GUI 주석·고스트 표시 중에는 preview scene PostTick callback을 사용한다. 탭 종료·표시 정리 시 연결을 해제한다.
 
 ## 리뷰 생성 흐름
 
 1. 경로를 정규화하고 Output이 `Saved/JJAnimReview/` 내부인지 검사한다.
-2. 에셋별 저장소 잠금을 확보하고 transaction 복구 및 기존 take 읽기를 수행한다.
-3. AnimSequence·선택 프로필을 로드한다. 프로필이 없으면 본 이름으로 추정한다.
+2. 에셋별 저장소 잠금을 확보하고 clip.json을 확인한다. AnimSequence를 로드한 뒤 요청된 원본·Loop·Skip 변경을 검증하고 기존 take를 복구·읽는다.
+3. 프로필을 명시 DataAsset → 스켈레톤 JSON → 본 이름 추정 순으로 로드한다. 손상된 설정은 실행 오류다.
 4. 소스 프레임 시각에서 CPU 포즈를 샘플링하고 `pose_md5_v2` 내용 ID를 계산한다.
 5. 최신 내용이 같으면 최신 take 갱신, 달라지면 새 take 생성과 열린 주석 이월을 선택한다.
-6. 수치 검사를 실행하고 이전 v2 take가 있으면 포즈 차이도 계산한다.
-7. 리뷰·포즈를 저장한다. capture 요청이면 sheet 생성 후 이미지 경로 또는 경고를 반영해 다시 저장한다.
+6. 현재 설정·Context로 현재, 유효한 원본들, 직전 테이크 포즈를 각각 검사한다. Findings가 검사·본·단위·축별 지적을 묶어 원본 최대값/직전값과 비교한다. 원본에 없거나 10% 및 0.5cm/3deg를 모두 초과해 악화된 지적과 본 없는 결과를 CheckStatus에 반영한다. 같은 테이크 재검사는 기존 직전 테이크를 비교한다. 포즈 차이는 독립 TakeDifferences/PoseDifferences에 보관한다.
+7. clip.json을 잠금 아래 스테이징 후 교체하고 리뷰·포즈를 저장한다. capture 요청이면 sheet 생성 후 이미지 경로 또는 경고를 반영해 다시 저장한다.
 8. 보존 정책을 적용하고 경로·경고·종료 코드를 반환한다.
 
 0은 검사 실패 없음, 1은 검사 실패 있음, 2는 경로·로드·잠금·저장 등의 실행 오류다. 경고만 있거나 캡처가 생략돼도 0일 수 있다.
@@ -71,7 +72,7 @@ Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한
 
 검사는 foot_sliding·penetration·pop·joint_limits·root_discontinuity·loop_mismatch·socket_drift 일곱 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). 다른 검사는 직전 결과와만 병합한다.
 
-비교는 시간 대응 component-space 포즈를 사용하고 root motion도 포함한다. 작은 차이 0.1cm / 0.5deg는 무시하며 요약은 차이가 큰 본 상위 10개와 프레임 구간을 전달한다. 최대 이동과 최대 회전이 같은 시점이라는 보장은 없다. R5 이전 폴더와 0 채움 take는 열거하지 않으며 보존·이전·삭제하지 않는다. 새 경로에서 이전 schema 파일을 만나면 미지원 오류다.
+테이크 차이는 시간 대응 component-space 포즈를 사용하고 root motion도 포함한다. 작은 차이 0.1cm / 0.5deg는 무시하며 JSON은 상위 10개 본과 최대 50개 구간을 보존하고 md는 구간 3개를 표시한다. 본 이름·순서·부모가 다르면 비교를 생략한다. 원본의 샘플링 속도가 다르면 pop의 프레임 간격 영향을 경고한다. R5 이전 폴더와 0 채움 take는 열거하지 않으며 보존·이전·삭제하지 않는다.
 
 ## GUI 편집과 캡처
 
@@ -85,7 +86,7 @@ Persona extender가 AnimSequence 에디터마다 버튼을 추가한다. 툴바�
 
 ## 저장·복구·보존
 
-R5는 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로와 review/pose schema v2를 쓴다. 해시는 lowercase object path UTF-8의 MD5 앞 6자리이며 에셋 이름 대소문자는 유지한다. Model의 `ParseTakeName`·`SortTakeNames`·`AssetDirectoryKey`는 순수 함수다. 이전 형식 폴더는 열거하거나 지우지 않는다. 다른 asset 경로가 든 review.json은 복구·쓰기 전에 충돌 오류로 거부한다. 손상된 transaction은 asset을 대조한 `.previous`로만 복구한다.
+R8은 R5의 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로를 유지하며 review v3, pose v2, clip v1을 사용한다. 해시는 lowercase object path UTF-8의 MD5 앞 6자리이며 이름 대소문자는 유지한다. Model의 `PrepareJson`은 v2 리뷰에 추가된 필드만 채우고 take_difference를 이동하여 메모리 v3로 올린다. 나머지 필드 검증은 strict이며 현재 저장은 v3만 허용한다. 사용자가 다시 저장하는 테이크만 변환된다. 다른 asset 경로가 든 review.json·clip.json은 충돌 오류로 거부한다. 손상된 transaction은 asset을 대조한 `.previous`로만 복구한다.
 
 `JJAnimReviewNotes.*`는 구간 검증, 주석 대상·범례·줄, 템플릿/사용자 그룹 병합, 그룹 JSON, 미참조 이미지 폴더 계산을 맡는다. 모두 합성 본·부모·주석·take 배열만으로 호출할 수 있다. `Frame`은 시작이며 `EndFrame=INDEX_NONE`은 단일 프레임을 뜻한다. 그룹 주석은 GroupName과 Bones 사본을 보존하며 단일 Bone 필드도 유지한다. 같은 그룹 이름의 사본이 여러 개면 md 범례는 합집합이고 원본 주석별 사본은 JSON에 남는다.
 
@@ -95,17 +96,19 @@ R5는 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로와 review/pose sch
 
 뷰포트 선의 Outer는 Persona preview actor다. 탭이 선택·애니메이션·메시 변경 델리게이트를 소유하고 소멸 시 해제한다. 주석/고스트/유효 그룹이 있을 때만 post-tick을 등록한다. 정점 색 칠하기는 LOD별 CPU 가중치와 섹션 본 맵으로 합성하며 본별 색 결과가 바뀔 때만 업로드한다. 토글·그룹 등 입력 변경 시에도 갱신한다. 원래 머티리얼 슬롯은 TStrongObjectPtr로 보호하고, 끄기·대상 없음·탭 종료·애니메이션/메시 변경 때 정점 색 덮어쓰기와 강한 참조를 해제한다. 지원 조건 불충족 시 BonesOfInterest 본 가중치 보기와 색 선으로 대체한다. Persona 자체의 본 가중치·모프 표시에는 양보한다. 메시 교체 뒤에는 새 메시 재질을 보존해 이전 메시 재질을 덮지 않는다. 시트는 열마다 별도 PoseableMesh를 등록해 ShowOnlyComponents로 선택하고 캡처 전 end-of-frame update와 렌더 flush를 보낸 뒤 모든 컴포넌트를 해제한다. 모든 선택 프레임의 합친 범위로 카메라 거리·높이를 고정한다. 그림자를 끄고 카메라 방향 조명·중립 색 보정을 쓰며, 그룹 선은 캡처 후 2D 투영한다. 등록 직후의 GPU 포즈 반영·실제 배경 밝기·토글 복원은 GUI 미확인이다.
 
-저장소는 잠금 아래 읽기·복구·저장·정리를 수행한다. `.transaction`과 `.previous`를 이용해 중간 실패를 복구하며, 복구할 수 없는 손상은 기존 데이터를 빈 리뷰로 덮지 않고 오류로 중단한다.
+저장소는 잠금 아래 읽기·복구·저장·정리를 수행한다. `.transaction`과 `.previous`를 이용해 중간 실패를 복구하며, 복구할 수 없는 손상은 오류로 중단한다. clip.json은 별도 설정 파일로 `.next`를 같은 디렉터리에서 교체한다. 잠금 해제 후 .writer.lock 삭제를 시도하며 다른 실행이 잡았으면 다음 종료 때 정리된다.
 
 기본 보존 수는 10이다. 최신 take와 최신 리뷰의 열린 주석이 참조하는 `AuthoredTake`를 보호한다. 이월 사본만 있는 중간 take는 정리할 수 있다. 해결 상태의 원본은 최신 리뷰이며 과거 모든 사본을 동시에 수정하는 정책은 아니다.
 
-`review.md`는 6000 UTF-8 바이트 예산과 항목별 생략 수를 사용한다. 빈 메시지는 구분자 없이 쓰고, skipped가 0이면 그 절을 생략한다. 전체 결과를 요약만으로 복원할 수 없으며 상세 원본은 JSON을 읽어야 한다.
+`review.md`는 6000 UTF-8 바이트 예산과 항목별 생략 수를 사용한다. 고칠 것은 최대 20줄이며 failed 우선, Measured/Threshold 순으로 정렬한다. 주석은 전체 글을 예산에 맞춰 표시하거나 생략하고 다음 항목을 시도한다. 비교 정보 없는 v2 기록은 기존 Checks를 즉석에서 묶는다. 원본 상세 결과는 JSON에 남는다.
 
 주석 탭은 저장소를 읽기 전용으로 연다. 중단된 transaction을 발견하면 복구하지 않고, 같은 에셋의 리뷰 생성을 다시 실행하라는 오류를 낸다.
 
 ## 유지보수와 검증 경계
 
-엔진 연결 변경은 `*Compat`와 `PORTING.md` 가정부터 확인한다. 순수 계산은 Model·Notes·Checks·Comparison·Editing·Sheet에 유지한다. 지원 버전을 늘렸다는 근거 없이 버전 분기나 엔진 Private 헤더를 추가하지 않는다.
+R8의 에디터 모듈 컴파일 및 DLL 링크는 성공했다. 기존 v2 리뷰의 실제 역직렬화와 마이그레이션, 원본·직전 검사 재평가, 오류 경로와 Markdown 예산은 Claude가 검증한다.
+
+엔진 연결 변경은 `*Compat`와 `PORTING.md` 가정부터 확인한다. 순수 계산은 Model·Notes·Checks·Findings·Comparison·Editing·Sheet에 유지한다.
 
 자동화 테스트는 `Private/Tests/`에 있다(Claude 작성). R1~R4-fix2 당시 Claude의 21개 headless 통과 기록은 R5 검증이 아니다. R5에서는 테스트를 작성·실행하지 않고 이름 규칙 기대값은 Claude가 갱신한다. R5 빌드·커맨드렛 결과는 shared handoff의 최신 Codex 항목을 따른다. GUI(툴바·주석 탭·고스트)와 실제 시트 렌더는 실행 검증하지 않았다.
 

@@ -5,6 +5,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Windows/WindowsHWrapper.h"
 
 namespace JJAnimReviewStorePrivate
 {
@@ -47,6 +48,20 @@ namespace JJAnimReviewStorePrivate
     }
 }
 
+FJJAnimReviewStore::~FJJAnimReviewStore()
+{
+    ReleaseWriteLock();
+}
+
+void FJJAnimReviewStore::ReleaseWriteLock()
+{
+    if (WriteLock)
+    {
+        WriteLock.Reset();
+        IFileManager::Get().Delete(*(AssetDirectory / TEXT(".writer.lock")), false, false, true);
+    }
+}
+
 bool FJJAnimReviewStore::ResolveOutputRoot(const FString& Requested, FString& Output, FString& Error)
 {
     using namespace JJAnimReviewStorePrivate;
@@ -66,6 +81,7 @@ bool FJJAnimReviewStore::ResolveOutputRoot(const FString& Requested, FString& Ou
 
 bool FJJAnimReviewStore::Open(const FString& OutputRoot, const FString& Asset, FString& Error)
 {
+    ReleaseWriteLock();
     bReadOnly = false;
     FString CheckedRoot;
     if (!ResolveOutputRoot(OutputRoot, CheckedRoot, Error))
@@ -92,7 +108,7 @@ bool FJJAnimReviewStore::Open(const FString& OutputRoot, const FString& Asset, F
 
 bool FJJAnimReviewStore::OpenReadOnly(const FString& OutputRoot, const FString& Asset, FString& Error)
 {
-    WriteLock.Reset();
+    ReleaseWriteLock();
     bReadOnly = true;
     FString CheckedRoot;
     if (!ResolveOutputRoot(OutputRoot, CheckedRoot, Error))
@@ -240,6 +256,51 @@ bool FJJAnimReviewStore::ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Erro
     {
         return A.TakeNumber < B.TakeNumber;
     });
+    return true;
+}
+
+bool FJJAnimReviewStore::ReadClip(FJJReviewClipInfo& Clip, FString& Error) const
+{
+    const FString Path = AssetDirectory / TEXT("clip.json");
+    Clip = FJJReviewClipInfo();
+    Clip.Asset = CanonicalAsset;
+    if (!IFileManager::Get().FileExists(*Path) && !IFileManager::Get().DirectoryExists(*Path))
+    {
+        return true;
+    }
+    FString Json;
+    if (!FFileHelper::LoadFileToString(Json, *Path)
+        || !JJAnimReviewModel::FromJson(Json, Clip, Error)
+        || !JJAnimReviewModel::ValidateClip(Clip, CanonicalAsset, Error))
+    {
+        Error = TEXT("Cannot read clip.json: ") + Path + TEXT(" ") + Error;
+        return false;
+    }
+    return true;
+}
+
+bool FJJAnimReviewStore::SaveClip(const FJJReviewClipInfo& Clip, FString& Error) const
+{
+    using namespace JJAnimReviewStorePrivate;
+    if (!WriteLock || !JJAnimReviewModel::ValidateClip(Clip, CanonicalAsset, Error))
+    {
+        return false;
+    }
+    FJJReviewClipInfo Existing;
+    if (!ReadClip(Existing, Error))
+    {
+        return false;
+    }
+    const FString Path = AssetDirectory / TEXT("clip.json");
+    const FString Staged = Path + TEXT(".next");
+    FString Json;
+    // A36: Win64 same-directory replacement avoids the file manager's delete-before-move window.
+    if (!JJAnimReviewModel::ToJson(Clip, Json) || !SaveText(Staged, Json)
+        || !MoveFileExW(*Staged, *Path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        Error = TEXT("Cannot save clip.json: ") + Path;
+        return false;
+    }
     return true;
 }
 

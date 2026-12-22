@@ -1,5 +1,9 @@
 #include "JJAnimReviewEngineCompat.h"
+#include "JJAnimReviewModel.h"
 
+#include "Interfaces/IPluginManager.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimTypes.h"
 #include "Animation/Skeleton.h"
@@ -104,19 +108,50 @@ namespace JJAnimReviewEngineCompat
     }
 
     bool ResolveProfile(UAnimSequence* Animation, const FString& ProfilePath,
-        FJJReviewProfileSettings& Settings, bool& bEstimated, FString& Error)
+        FJJReviewProfileSettings& Settings, bool& bEstimated, FString& Error, FString* ResolvedProfile)
     {
         check(IsInGameThread());
-        bEstimated = ProfilePath.IsEmpty();
-        const FReferenceSkeleton& Reference = Animation->GetSkeleton()->GetReferenceSkeleton();
-        if (bEstimated)
+        bEstimated = false;
+        if (ResolvedProfile)
         {
+            *ResolvedProfile = ProfilePath;
+        }
+        const FReferenceSkeleton& Reference = Animation->GetSkeleton()->GetReferenceSkeleton();
+        if (ProfilePath.IsEmpty())
+        {
+            // A34: same plugin-relative skeleton identity policy as bone groups.
+            const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("JJAnimReviewKit"));
+            if (!Plugin)
+            {
+                Error = TEXT("Cannot resolve JJAnimReviewKit plugin directory");
+                return false;
+            }
+            const FString Skeleton = Animation->GetSkeleton()->GetPathName();
+            const FString Relative = TEXT("ReviewProfiles/") + JJAnimReviewModel::AssetDirectoryKey(Skeleton) + TEXT(".json");
+            const FString Filename = Plugin->GetBaseDir() / Relative;
+            if (IFileManager::Get().FileExists(*Filename) || IFileManager::Get().DirectoryExists(*Filename))
+            {
+                FString Json;
+                if (!FFileHelper::LoadFileToString(Json, *Filename)
+                    || !JJAnimReviewModel::ProfileFromJson(Json, Skeleton, Settings, Error))
+                {
+                    Error = TEXT("Cannot load review profile: ") + Filename + TEXT(" ") + Error;
+                    return false;
+                }
+                if (ResolvedProfile)
+                {
+                    *ResolvedProfile = Relative;
+                }
+                return true;
+            }
+
             TArray<FName> Names;
             for (int32 Index = 0; Index < Reference.GetNum(); ++Index)
             {
                 Names.Add(Reference.GetBoneName(Index));
             }
             Settings = FJJReviewProfileSettings::Estimate(Names);
+            bEstimated = true;
             return true;
         }
 
@@ -127,7 +162,23 @@ namespace JJAnimReviewEngineCompat
             return false;
         }
         Settings = Profile->Settings;
+        for (const auto& Entry : Settings.Checks)
+        {
+            if (!Entry.Value.Severity.Equals(TEXT("failed"), ESearchCase::CaseSensitive)
+                && !Entry.Value.Severity.Equals(TEXT("warning"), ESearchCase::CaseSensitive))
+            {
+                Error = TEXT("Invalid severity for ") + Entry.Key.ToString();
+                return false;
+            }
+        }
         return true;
+    }
+
+    bool IsLooping(UAnimSequence* Animation)
+    {
+        check(IsInGameThread());
+        // A35: use the source animation's own bLoop when evaluating its loop seam.
+        return Animation->bLoop;
     }
 
     bool GetSourceTimes(UAnimSequence* Animation, TArray<double>& Times, FString& Error)

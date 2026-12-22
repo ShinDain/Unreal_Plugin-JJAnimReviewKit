@@ -9,6 +9,9 @@
 namespace JJAnimReviewModel
 {
     bool ValidateJsonShape(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error);
+    bool PrepareJson(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error);
+    bool ProfileFromJson(const FString& Json, const FString& Skeleton, FJJReviewProfileSettings& Settings, FString& Error);
+    bool ValidateClip(const FJJReviewClipInfo& Clip, const FString& Asset, FString& Error);
 
     template<typename T>
     bool ToJson(const T& Value, FString& Json)
@@ -30,24 +33,14 @@ namespace JJAnimReviewModel
             }
             return false;
         }
-        int32 Version = 0;
-        if (!Object->TryGetNumberField(TEXT("schemaVersion"), Version) || Version != 2)
-        {
-            Error = TEXT("Unsupported review schema version");
-            return false;
-        }
-        if (!ValidateJsonShape(Object, T::StaticStruct(), Error))
+        if (!PrepareJson(Object, T::StaticStruct(), Error)
+            || !ValidateJsonShape(Object, T::StaticStruct(), Error))
         {
             return false;
         }
         if (!FJsonObjectConverter::JsonObjectToUStruct(Object.ToSharedRef(), T::StaticStruct(), &Value, 0, 0, true, &Reason))
         {
             Error = Reason.ToString();
-            return false;
-        }
-        if (Value.SchemaVersion != 2)
-        {
-            Error = TEXT("Unsupported review schema version");
             return false;
         }
         return true;
