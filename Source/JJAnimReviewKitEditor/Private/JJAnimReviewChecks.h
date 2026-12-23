@@ -21,6 +21,36 @@ struct FJJReviewSocket
     FTransform Local = FTransform::Identity;
 };
 
+struct FJJReviewLimb
+{
+    FName Upper;
+    FName Middle;
+    FName End;
+    FVector Axis = FVector::ZeroVector;
+    double ReferenceBendDegrees = 0;
+};
+
+struct FJJReviewBodyShape
+{
+    FVector Start = FVector::ZeroVector;
+    FVector End = FVector::ZeroVector;
+    double Radius = 0;
+};
+
+struct FJJReviewBodyShapePair
+{
+    FJJReviewBodyShape First;
+    FJJReviewBodyShape Second;
+    double ReferenceOverlap = 0;
+};
+
+struct FJJReviewBodyPair
+{
+    FName FirstBone;
+    FName SecondBone;
+    TArray<FJJReviewBodyShapePair> Shapes;
+};
+
 struct FJJReviewCheckContext
 {
     bool bLooping = false;
@@ -28,10 +58,16 @@ struct FJJReviewCheckContext
     TArray<FJJReviewJoint> Joints;
     TArray<FJJReviewSocket> Sockets;
     TArray<FString> Warnings;
+    TArray<FJJReviewLimb> Limbs;
+    TArray<FJJReviewBodyPair> BodyPairs;
 };
 
 namespace JJAnimReviewChecks
 {
+    double BendDegrees(const FVector& U, const FVector& V);
+    double OverlapDepth(const FJJReviewBodyShape& First, const FTransform& FirstBone,
+        const FJJReviewBodyShape& Second, const FTransform& SecondBone);
+
     // Full content identity still uses all frames; expensive checks cap at 10000 samples.
     TArray<FJJReviewCheckResult> Evaluate(const FJJReviewPoseData& Pose,
         const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context);

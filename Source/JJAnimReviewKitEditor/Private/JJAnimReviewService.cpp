@@ -8,6 +8,7 @@
 #include "JJAnimReviewEditing.h"
 #include "JJAnimReviewComparison.h"
 #include "JJAnimReviewFindings.h"
+#include "JJAnimReviewMontage.h"
 
 namespace JJAnimReviewServicePrivate
 {
@@ -459,6 +460,26 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         return Response;
     }
+    if (UAnimMontage* Montage = JJAnimReviewMontageCompat::LoadMontage(Asset))
+    {
+        if (Request.Sources.IsSet() || Request.Loop.IsSet() || Request.Skip.IsSet() || Request.bCapture)
+        {
+            Response.Error = TEXT("AnimMontage supports only -Profile and -Output; -Sources, -Loop, -Skip and sheet capture are unsupported.");
+            return Response;
+        }
+
+        FJJReviewMontageReport Report;
+        if (!JJAnimReviewMontageCompat::Review(Montage, Profile, Report, Response.Error)
+            || !Store.SaveMontage(JJAnimReviewMontage::Markdown(Report), Response.Error))
+        {
+            return Response;
+        }
+
+        Response.TakeDirectory = Store.GetTakeDirectory(FString());
+        Response.ExitCode = Report.Failures.IsEmpty() ? 0 : 1;
+        return Response;
+    }
+
     TArray<FJJReviewBundle> Takes;
     FJJReviewClipInfo Clip;
     FJJReviewTargets Targets;

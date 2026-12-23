@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Animation/AnimSequence.h"
+#include "Components/LineBatchComponent.h"
 #include "Editor.h"
 #include "Engine/Selection.h"
 #include "Engine/StaticMesh.h"

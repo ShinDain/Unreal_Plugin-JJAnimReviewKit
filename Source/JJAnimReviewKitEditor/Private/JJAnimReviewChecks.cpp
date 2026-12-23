@@ -51,6 +51,213 @@ namespace JJAnimReviewChecksPrivate
         Result.Message = Message;
         return Results.Add(MoveTemp(Result));
     }
+    double VectorAngle(const FVector& A, const FVector& B)
+    {
+        return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(A.GetSafeNormal() | B.GetSafeNormal(), -1.0, 1.0)));
+    }
+
+    struct FLimbSample
+    {
+        double Bend = 0;
+        FVector LocalNormal = FVector::ZeroVector;
+        FVector Axis = FVector::ZeroVector;
+        FVector Pole = FVector::ZeroVector;
+    };
+
+    FLimbSample LimbSample(const FJJReviewPoseSample& Sample, int32 Upper, int32 Middle, int32 End)
+    {
+        const FTransform Joint = Bone(Sample, Middle);
+        const FVector U = Joint.GetLocation() - Bone(Sample, Upper).GetLocation();
+        const FVector V = Bone(Sample, End).GetLocation() - Joint.GetLocation();
+
+        FLimbSample Result;
+        Result.Bend = JJAnimReviewChecks::BendDegrees(U, V);
+        Result.LocalNormal = Joint.InverseTransformVectorNoScale(FVector::CrossProduct(U, V).GetSafeNormal());
+        Result.Axis = (U + V).GetSafeNormal();
+        Result.Pole = (U - Result.Axis * (U | Result.Axis)).GetSafeNormal();
+        return Result;
+    }
+
+    void EvaluateLimbs(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context,
+        const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
+    {
+        const bool bDirection = Key == TEXT("limb_direction");
+        bool bFound = false;
+        bool bUsable = false;
+        bool bUnignored = false;
+        for (const FJJReviewLimb& Limb : Context.Limbs)
+        {
+            const int32 Upper = Pose.BoneNames.IndexOfByKey(Limb.Upper);
+            const int32 Middle = Pose.BoneNames.IndexOfByKey(Limb.Middle);
+            const int32 End = Pose.BoneNames.IndexOfByKey(Limb.End);
+            if (Upper == INDEX_NONE || Middle == INDEX_NONE || End == INDEX_NONE)
+            {
+                continue;
+            }
+            bFound = true;
+            if (JJAnimReviewFindings::IsIgnoredBone(Limb.Middle, Profile.IgnoredBones))
+            {
+                continue;
+            }
+            bUnignored = true;
+            if (bDirection && (Limb.ReferenceBendDegrees < 2 || Limb.Axis.IsNearlyZero()))
+            {
+                continue;
+            }
+
+            TArray<FLimbSample> Samples;
+            Samples.Reserve(Count);
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                Samples.Add(LimbSample(Pose.Samples[Index], Upper, Middle, End));
+            }
+
+            FVector Axis = Limb.Axis;
+            if (bDirection && Limb.ReferenceBendDegrees < 15)
+            {
+                FVector WeightedNormal = FVector::ZeroVector;
+                for (const FLimbSample& Sample : Samples)
+                {
+                    if (Sample.Bend > 10)
+                    {
+                        WeightedNormal += Sample.LocalNormal * Sample.Bend;
+                    }
+                }
+                if (WeightedNormal.IsNearlyZero())
+                {
+                    continue;
+                }
+                if ((WeightedNormal | Axis) < 0)
+                {
+                    Axis = -Axis;
+                }
+            }
+            bUsable = true;
+
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                const FLimbSample& Sample = Samples[Index];
+                double Value = 0;
+                if (bDirection)
+                {
+                    if (Sample.Bend <= 10 || Sample.LocalNormal.IsNearlyZero())
+                    {
+                        continue;
+                    }
+                    Value = VectorAngle(Sample.LocalNormal, Axis);
+                    if (!(Sample.Bend > 35 && Value > Setting.Threshold)
+                        && !(Value > FMath::Max(Setting.Threshold, 120.0)))
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (Index == 0)
+                    {
+                        continue;
+                    }
+                    const FLimbSample& Prior = Samples[Index - 1];
+                    if (Sample.Bend <= 20 || Prior.Bend <= 20 || Sample.Axis.IsNearlyZero()
+                        || Prior.Axis.IsNearlyZero() || Sample.Pole.IsNearlyZero() || Prior.Pole.IsNearlyZero())
+                    {
+                        continue;
+                    }
+                    const double Delta = Pose.Samples[Index].TimeSeconds - Pose.Samples[Index - 1].TimeSeconds;
+                    const double SourceInterval = static_cast<double>(Pose.RateDenominator) / Pose.RateNumerator;
+                    if (Delta <= 0 || (Index == Pose.Samples.Num() - 1 && Delta < SourceInterval * 0.5))
+                    {
+                        continue;
+                    }
+                    const FQuat Transport = FQuat::FindBetweenNormals(Prior.Axis, Sample.Axis);
+                    Value = VectorAngle(Transport.RotateVector(Prior.Pole), Sample.Pole) / (30.0 * Delta);
+                    if (Value <= Setting.Threshold)
+                    {
+                        continue;
+                    }
+                }
+
+                const int32 Frame = Pose.Samples[Index].SourceFrame;
+                Add(Results, Key, Setting.Severity, Limb.Middle, Frame, Frame, Value, Setting.Threshold, TEXT("deg"), TEXT(""));
+            }
+        }
+
+        if (!bFound)
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("deg"), TEXT("팔다리 본 이름을 찾지 못함"));
+        }
+        else if (bDirection && !bUsable && bUnignored)
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("deg"), TEXT("유효한 굽힘 축을 찾지 못함"));
+        }
+    }
+
+    void EvaluateBodyOverlap(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context,
+        const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
+    {
+        bool bFound = false;
+        for (const FJJReviewBodyPair& Pair : Context.BodyPairs)
+        {
+            const int32 First = Pose.BoneNames.IndexOfByKey(Pair.FirstBone);
+            const int32 Second = Pose.BoneNames.IndexOfByKey(Pair.SecondBone);
+            if (First == INDEX_NONE || Second == INDEX_NONE || Pair.Shapes.IsEmpty())
+            {
+                continue;
+            }
+            bFound = true;
+            if (JJAnimReviewFindings::IsIgnoredBone(Pair.FirstBone, Profile.IgnoredBones)
+                || JJAnimReviewFindings::IsIgnoredBone(Pair.SecondBone, Profile.IgnoredBones))
+            {
+                continue;
+            }
+
+            const FString Message = TEXT("with=") + Pair.SecondBone.ToString();
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                const FJJReviewPoseSample& Sample = Pose.Samples[Index];
+                const FTransform FirstBone = Bone(Sample, First);
+                const FTransform SecondBone = Bone(Sample, Second);
+                double Deepest = 0;
+                for (const FJJReviewBodyShapePair& Shapes : Pair.Shapes)
+                {
+                    const double Depth = JJAnimReviewChecks::OverlapDepth(Shapes.First, FirstBone, Shapes.Second, SecondBone);
+                    Deepest = FMath::Max(Deepest, Depth - Shapes.ReferenceOverlap);
+                }
+                if (Deepest > Setting.Threshold)
+                {
+                    Add(Results, Key, Setting.Severity, Pair.FirstBone, Sample.SourceFrame, Sample.SourceFrame,
+                        Deepest, Setting.Threshold, TEXT("cm"), Message);
+                }
+            }
+        }
+        if (!bFound)
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("cm"), TEXT("PhysicsAsset 또는 검사할 몸 도형 쌍 없음"));
+        }
+    }
+}
+
+double JJAnimReviewChecks::BendDegrees(const FVector& U, const FVector& V)
+{
+    if (U.IsNearlyZero() || V.IsNearlyZero())
+    {
+        return 0;
+    }
+    return JJAnimReviewChecksPrivate::VectorAngle(U, V);
+}
+
+double JJAnimReviewChecks::OverlapDepth(const FJJReviewBodyShape& First, const FTransform& FirstBone,
+    const FJJReviewBodyShape& Second, const FTransform& SecondBone)
+{
+    FVector ClosestFirst;
+    FVector ClosestSecond;
+    FMath::SegmentDistToSegmentSafe(FirstBone.TransformPosition(First.Start), FirstBone.TransformPosition(First.End),
+        SecondBone.TransformPosition(Second.Start), SecondBone.TransformPosition(Second.End), ClosestFirst, ClosestSecond);
+    const double RadiusFirst = First.Radius * FirstBone.GetScale3D().GetAbsMax();
+    const double RadiusSecond = Second.Radius * SecondBone.GetScale3D().GetAbsMax();
+    return RadiusFirst + RadiusSecond - FVector::Distance(ClosestFirst, ClosestSecond);
 }
 
 TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseData& Pose,
@@ -272,6 +479,14 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                     Report(Socket.Socket, S.SourceFrame, S.SourceFrame, FMath::Abs(Distance - Baseline), TEXT("cm"));
                 }
             }
+        }
+        else if (Key == TEXT("limb_direction") || Key == TEXT("limb_flip"))
+        {
+            EvaluateLimbs(Results, Pose, Profile, Context, Key, Entry.Value, Count);
+        }
+        else if (Key == TEXT("body_overlap"))
+        {
+            EvaluateBodyOverlap(Results, Pose, Profile, Context, Key, Entry.Value, Count);
         }
         else if (Key == TEXT("joint_limits"))
         {

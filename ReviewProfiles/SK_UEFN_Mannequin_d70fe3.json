@@ -11,6 +11,11 @@
         "bEnabled": true,
         "threshold": 5,
         "severity": "warning"
+      },
+      "body_overlap": {
+        "bEnabled": true,
+        "threshold": 3,
+        "severity": "failed"
       }
     }
   }

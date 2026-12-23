@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JJAnimReviewTargets.h"
+#include "Components/LineBatchComponent.h"
 #include "EditorUndoClient.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Containers/Ticker.h"
@@ -12,7 +13,6 @@ class IPersonaPreviewScene;
 class UAnimSequence;
 class UDebugSkelMeshComponent;
 class USkeletalMesh;
-class ULineBatchComponent;
 class UMeshComponent;
 class UTextRenderComponent;
 class UAnimSingleNodeInstance;

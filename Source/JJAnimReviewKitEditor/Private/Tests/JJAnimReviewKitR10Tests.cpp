@@ -4,6 +4,7 @@
 
 #include "Animation/AnimSequence.h"
 #include "Animation/DebugSkelMeshComponent.h"
+#include "Components/LineBatchComponent.h"
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/TabManager.h"
@@ -725,6 +726,84 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
         return Bundle.Annotations;
     };
 
+    // Lays the tab out in a window: the note list keeps a usable height and scrolls by itself, and the end of the tab can be reached.
+    auto Look = [&](const TCHAR* Label, const FVector2D& Size)
+    {
+        if (!FApp::CanEverRender())
+        {
+            return;
+        }
+        Dock->SetContent(SNullWidget::NullWidget);
+        const TSharedRef<SWindow> Window = SNew(SWindow).ClientSize(Size).SizingRule(ESizingRule::FixedSize).AutoCenter(EAutoCenter::None).ScreenPosition(FVector2D(10, 10))
+        [
+            Tab
+        ];
+        FSlateApplication::Get().AddWindow(Window, true);
+        auto Tick = []()
+        {
+            for (int32 Index = 0; Index < 3; ++Index)
+            {
+                FSlateApplication::Get().Tick();
+            }
+        };
+        auto Shot = [&](const TCHAR* Part)
+        {
+            TArray<FColor> Pixels;
+            FIntVector Extent;
+            if (FSlateApplication::Get().TakeScreenshot(Window, Pixels, Extent))
+            {
+                for (FColor& Pixel : Pixels)
+                {
+                    Pixel.A = 255;
+                }
+                const FString Picture = FPaths::ProjectSavedDir() / FString::Printf(TEXT("JJAnimReview/ClaudeR11_%s_%d_%s.png"), Label, int32(Size.Y), Part);
+                FImageUtils::SaveImageByExtension(*Picture, FImageView(Pixels.GetData(), Extent.X, Extent.Y));
+            }
+        };
+        Tick();
+        TArray<TSharedRef<SWidget>> Lists;
+        R10Collect(Tab, TEXT("SScrollBox"), Lists);
+        // The whole tab scrolls too, so the note list is the innermost scroll box that holds the rows.
+        TSharedPtr<SWidget> List;
+        for (const TSharedRef<SWidget>& Item : Lists)
+        {
+            if (R10Shows(Item, TEXT("[take_2에서 작성")))
+            {
+                List = Item;
+            }
+        }
+        SScrollBox& Outer = static_cast<SScrollBox&>(Lists[0].Get());
+        Shot(TEXT("top"));
+        if (List.IsValid())
+        {
+            const double Height = List->GetTickSpaceGeometry().GetLocalSize().Y;
+            const double Wanted = static_cast<SScrollBox&>(*List).GetScrollOffsetOfEnd() + Height;
+            AddInfo(FString::Printf(TEXT("R10TAB %s window %s: list %.0f of %.0f, tab %.0f"), Label, *Size.ToString(), Height, Wanted, Outer.GetTickSpaceGeometry().GetLocalSize().Y));
+            TestTrue(FString::Printf(TEXT("R11 F1: %s, window %.0f: the note list is usable: %.0f"), Label, Size.Y, Height), Height >= 159);
+            TestTrue(FString::Printf(TEXT("R11 F1: %s, window %.0f: the note list scrolls by itself instead of growing: %.0f"), Label, Size.Y, Height), Height <= FMath::Max(161.0, Size.Y));
+        }
+        Outer.ScrollToEnd();
+        Tick();
+        Tick();
+        // Arranged now: a widget that is scrolled out of view keeps an old geometry.
+        TArray<TSharedRef<SWidget>> Content;
+        R10Collect(Lists[0], TEXT("SScrollPanel"), Content);
+        const FGeometry View = Content[0]->GetTickSpaceGeometry();
+        FArrangedChildren Arranged(EVisibility::Visible);
+        Content[0]->ArrangeChildren(View, Arranged);
+        const FGeometry& Last = Arranged[Arranged.Num() - 1].Geometry;
+        const double Cut = Last.GetLocalPositionAtCoordinates(FVector2D(0, 1)).Y - View.GetLocalSize().Y;
+        TestTrue(FString::Printf(TEXT("R11 F1: %s, window %.0f: the end of the tab can be reached, %.0f px are cut"), Label, Size.Y, Cut), Cut <= 1);
+        Shot(TEXT("end"));
+        Outer.ScrollToStart();
+        Tick();
+        Window->SetContent(SNullWidget::NullWidget);
+        FSlateApplication::Get().DestroyWindowImmediately(Window);
+        Dock->SetContent(Tab);
+    };
+    Look(TEXT("empty"), FVector2D(460, 400));
+    Look(TEXT("empty"), FVector2D(460, 700));
+
     // Before any review.
     Set(Brief, TEXT("전체 방향\n둘째 줄"));
     TestTrue(TEXT("Save the direction without a review"), R10Click(Tab, TEXT("방향 저장")));
@@ -820,56 +899,53 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
     }
     Set(Note, *Long);
     R10Click(Tab, TEXT("현재 위치에 추가"));
-    if (FApp::CanEverRender())
+    Look(TEXT("few"), FVector2D(460, 700));
+    Look(TEXT("few"), FVector2D(460, 400));
+    for (int32 Index = 0; Index < 25; ++Index)
     {
-        Dock->SetContent(SNullWidget::NullWidget);
-        for (const FVector2D Size : { FVector2D(460, 1000), FVector2D(460, 760) })
-        {
-            const TSharedRef<SWindow> Window = SNew(SWindow).ClientSize(Size).SizingRule(ESizingRule::FixedSize).AutoCenter(EAutoCenter::None).ScreenPosition(FVector2D(10, 10))
-            [
-                Tab
-            ];
-            FSlateApplication::Get().AddWindow(Window, true);
-            FSlateApplication::Get().Tick();
-            FSlateApplication::Get().Tick();
-            TArray<TSharedRef<SWidget>> Lists;
-            R10Collect(Tab, TEXT("SScrollBox"), Lists);
-            for (const TSharedRef<SWidget>& List : Lists)
-            {
-                TArray<TSharedRef<SWidget>> Buttons;
-                R10Collect(List, TEXT("SColorBlock"), Buttons);
-                if (Buttons.Num() >= 2)
-                {
-                    AddInfo(FString::Printf(TEXT("R10TAB window %s, note list %s"), *Size.ToString(), *FVector2D(List->GetTickSpaceGeometry().GetLocalSize()).ToString()));
-                }
-            }
-            TArray<FColor> Pixels;
-            FIntVector Shot;
-            if (FSlateApplication::Get().TakeScreenshot(Window, Pixels, Shot))
-            {
-                for (FColor& Pixel : Pixels)
-                {
-                    Pixel.A = 255;
-                }
-                const FString Picture = FPaths::ProjectSavedDir() / FString::Printf(TEXT("JJAnimReview/ClaudeR10_%d.png"), int32(Size.Y));
-                FImageUtils::SaveImageByExtension(*Picture, FImageView(Pixels.GetData(), Shot.X, Shot.Y));
-                AddInfo(TEXT("R10TAB picture ") + FPaths::ConvertRelativePathToFull(Picture));
-            }
-            Window->SetContent(SNullWidget::NullWidget);
-            FSlateApplication::Get().DestroyWindowImmediately(Window);
-        }
-        Dock->SetContent(Tab);
+        Set(Note, *FString::Printf(TEXT("많은 주석 %d"), Index));
+        R10Click(Tab, TEXT("현재 위치에 추가"));
     }
+    Look(TEXT("many"), FVector2D(460, 700));
 
     Set(Brief, TEXT("전체 방향\n둘째 줄"));
     R10Click(Tab, TEXT("방향 저장"));
     JJAnimReviewService::ReadBrief(R10Idle, Saved, Error);
     TestFalse(TEXT("F5: line breaks are saved as one character"), Saved.Text.Contains(TEXT("\r")));
+
+    // R11 F2: the direction file changes behind the tab.
+    const TCHAR* Conflict = TEXT("파일의 클립 방향이 바뀌었습니다");
+    auto Behind = [&](const TCHAR* Text)
+    {
+        FJJReviewBrief Now;
+        JJAnimReviewService::ReadBrief(R10Idle, Now, Error);
+        FJJReviewBrief Next = Now;
+        Next.Text = Text;
+        TestTrue(TEXT("Changed behind the tab: ") + Error, JJAnimReviewService::SaveBrief(R10Idle, Now, Next, {}, Error));
+    };
+    Behind(TEXT("밖에서\r\n고침"));
+    R10Click(Tab, TEXT("새로고침"));
+    TestTrue(TEXT("F2: an untouched direction follows the file: ") + Get(Brief), Get(Brief) == TEXT("밖에서\n고침") && !R10Shows(Tab, Conflict));
+    Behind(TEXT("또 고침"));
+    R10Click(Tab, TEXT("새로고침"));
+    TestTrue(TEXT("F2: old CRLF text does not count as an edit: ") + Get(Brief), Get(Brief) == TEXT("또 고침") && !R10Shows(Tab, Conflict));
+    Set(Brief, TEXT("쓰는 중"));
+    R10Click(Tab, TEXT("새로고침"));
+    TestTrue(TEXT("F2: nothing changed, nothing told"), Get(Brief) == TEXT("쓰는 중") && !R10Shows(Tab, Conflict));
+    Behind(TEXT("세 번째"));
+    R10Click(Tab, TEXT("새로고침"));
+    TestTrue(TEXT("F2: the text in progress stays and the change is told"), Get(Brief) == TEXT("쓰는 중") && R10Shows(Tab, Conflict));
+    Set(Brief, TEXT("전체 방향\n둘째 줄"));
+    R10Click(Tab, TEXT("방향 저장"));
+    JJAnimReviewService::ReadBrief(R10Idle, Saved, Error);
+    TestEqual(TEXT("F2: saving after the notice works"), Saved.Text, FString(TEXT("전체 방향\n둘째 줄")));
+
     // F3: one failed read must not lose which note is being edited.
     R10ClickContaining(Tab, TEXT("첫 주석"));
     Set(Note, TEXT("첫 주석 고침"));
     const FString Real = Directory / TEXT("take_3/review.json");
     IFileManager::Get().Move(*(Real + TEXT(".away")), *Real);
+    R10Click(Tab, TEXT("새로고침"));
     R10Click(Tab, TEXT("새로고침"));
     IFileManager::Get().Move(*Real, *(Real + TEXT(".away")));
     R10Click(Tab, TEXT("새로고침"));

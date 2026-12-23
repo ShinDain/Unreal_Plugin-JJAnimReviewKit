@@ -69,6 +69,10 @@ TArray<FJJReviewFinding> JJAnimReviewFindings::Group(const TArray<FJJReviewCheck
                 Key.Axis = MoveTemp(Axis);
             }
         }
+        if (Check.Check == TEXT("body_overlap"))
+        {
+            Key.Axis = Check.Message;
+        }
         if (JJAnimReviewTargets::IsTargetCheck(Check.Check) && Check.Message.StartsWith(TEXT("target=")))
         {
             Key.Axis = Check.Message.Mid(7);

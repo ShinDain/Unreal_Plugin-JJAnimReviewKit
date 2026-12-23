@@ -28,6 +28,7 @@
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/STextComboBox.h"
 #include "Widgets/Input/SSpinBox.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Colors/SColorBlock.h"
@@ -73,222 +74,237 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             ChildSlot
             [
                 SNew(SVerticalBox)
-                + SVerticalBox::Slot().AutoHeight()
+                + SVerticalBox::Slot().FillHeight(1)
                 [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().AutoWidth()
+                    SNew(SScrollBox)
+                    + SScrollBox::Slot().AutoSize()
                     [
-                        SNew(SButton).Text(FText::FromString(TEXT("새로고침"))).ToolTipText(FText::FromString(TEXT("기본 출력 폴더의 최신 리뷰를 편집합니다. 추가는 현재 프레임·선택 본을 사용합니다."))).OnClicked_Lambda([this]()
-                        {
-                            Refresh();
-                            if (TargetPanel.IsValid())
-                            {
-                                TargetPanel->Reload(true);
-                            }
-                            return FReply::Handled();
-                        })
-                    ]
-                    + SHorizontalBox::Slot().AutoWidth()
-                    [
-                        SNew(SCheckBox).IsChecked(ECheckBoxState::Checked)
-                        .OnCheckStateChanged_Lambda([this](ECheckBoxState Value)
-                        {
-                            bNotes = Value == ECheckBoxState::Checked;
-                            SyncDrawing();
-                        })
+                        SNew(SHorizontalBox)
+                        + SHorizontalBox::Slot().AutoWidth()
                         [
-                            SNew(STextBlock).Text(FText::FromString(TEXT("주석 표시 ±2f")))
+                            SNew(SButton).Text(FText::FromString(TEXT("새로고침"))).ToolTipText(FText::FromString(TEXT("기본 출력 폴더의 최신 리뷰를 편집합니다. 추가는 현재 프레임·선택 본을 사용합니다."))).OnClicked_Lambda([this]()
+                            {
+                                Refresh();
+                                if (TargetPanel.IsValid())
+                                {
+                                    TargetPanel->Reload(true);
+                                }
+                                if (bBriefConflict)
+                                {
+                                    ShowBriefConflict();
+                                }
+                                return FReply::Handled();
+                            })
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            SNew(SCheckBox).IsChecked(ECheckBoxState::Checked)
+                            .OnCheckStateChanged_Lambda([this](ECheckBoxState Value)
+                            {
+                                bNotes = Value == ECheckBoxState::Checked;
+                                SyncDrawing();
+                            })
+                            [
+                                SNew(STextBlock).Text(FText::FromString(TEXT("주석 표시 ±2f")))
+                            ]
                         ]
                     ]
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().AutoWidth()
+                    + SScrollBox::Slot().AutoSize()
                     [
-                        SNew(SCheckBox).IsChecked(ECheckBoxState::Unchecked)
-                        .OnCheckStateChanged_Lambda([this](ECheckBoxState Value)
-                        {
-                            bGhost = Value == ECheckBoxState::Checked;
-                            if (!bGhost)
-                            {
-                                LastGhostMessage.Reset();
-                            }
-                            LoadGhost();
-                        })
+                        SNew(SHorizontalBox)
+                        + SHorizontalBox::Slot().AutoWidth()
                         [
-                            SNew(STextBlock).Text(FText::FromString(TEXT("이전 테이크 고스트")))
-                        ]
-                    ]
-                    + SHorizontalBox::Slot().FillWidth(1)
-                    [
-                        SAssignNew(GhostTake, STextComboBox).OptionsSource(&GhostTakes)
-                        .OnSelectionChanged_Lambda([this](TSharedPtr<FString> Choice, ESelectInfo::Type)
-                        {
-                            if (bRefreshing)
+                            SNew(SCheckBox).IsChecked(ECheckBoxState::Unchecked)
+                            .OnCheckStateChanged_Lambda([this](ECheckBoxState Value)
                             {
-                                return;
-                            }
-                            if (Choice.IsValid() && GhostTakes.Contains(Choice))
-                            {
-                                if (Choice != SelectedGhostTake)
+                                bGhost = Value == ECheckBoxState::Checked;
+                                if (!bGhost)
                                 {
                                     LastGhostMessage.Reset();
                                 }
-                                SelectedGhostTake = Choice;
                                 LoadGhost();
-                            }
-                        })
-                    ]
-                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0)
-                    [
-                        SNew(STextBlock).Text(FText::FromString(TEXT("고스트 옆 간격(cm)")))
-                    ]
-                    + SHorizontalBox::Slot().AutoWidth()
-                    [
-                        SNew(SSpinBox<double>)
-                        .MinValue(-500.0).MaxValue(500.0)
-                        .MinSliderValue(-500.0).MaxSliderValue(500.0).Delta(10.0)
-                        .Value_Lambda([this]()
-                        {
-                            return GhostSpacingCm;
-                        })
-                        .OnValueChanged_Lambda([this](double Value)
-                        {
-                            GhostSpacingCm = FMath::Clamp(Value, -500.0, 500.0);
-                        })
-                    ]
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SSeparator)
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    BuildNoteTools()
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SSeparator)
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    BuildBrief()
-                ]
-                + SVerticalBox::Slot().FillHeight(1)
-                [
-                    SAssignNew(Rows, SScrollBox)
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SSeparator)
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SAssignNew(Text, SJJAnimReviewNoteInput).HintText(FText::FromString(TEXT("주석 텍스트")))
-                    .Status([this](const FString& Message)
-                    {
-                        Status->SetText(FText::FromString(Message));
-                    })
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    BuildRangeTools()
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().AutoWidth()
-                    [
-                        SNew(SButton).Text(FText::FromString(TEXT("현재 위치에 추가"))).OnClicked_Lambda([this]()
-                        {
-                            Write(TEXT("add"), false);
-                            return FReply::Handled();
-                        })
-                    ]
-                    + SHorizontalBox::Slot().AutoWidth()
-                    [
-                        SNew(SButton).Text(FText::FromString(TEXT("선택 주석 수정"))).OnClicked_Lambda([this]()
-                        {
-                            Write(TEXT("update"), false);
-                            return FReply::Handled();
-                        })
-                    ]
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SExpandableArea).InitiallyCollapsed(true)
-                    .HeaderContent()
-                    [
-                        SNew(STextBlock).Text(FText::FromString(TEXT("고급")))
-                    ]
-                    .BodyContent()
-                    [
-                        SNew(SVerticalBox)
-                        + SVerticalBox::Slot().AutoHeight()
-                        [
-                            SNew(SHorizontalBox)
-                            + SHorizontalBox::Slot().FillWidth(1)
-                            [
-                                SAssignNew(Direction, STextComboBox).OptionsSource(&Directions).InitiallySelectedItem(Directions[0])
-                            ]
-                            + SHorizontalBox::Slot().FillWidth(1)
-                            [
-                                SAssignNew(Amount, STextComboBox).OptionsSource(&Amounts).InitiallySelectedItem(Amounts[0])
-                            ]
-                        ]
-                        + SVerticalBox::Slot().AutoHeight()
-                        [
-                            SNew(SButton).Text(FText::FromString(TEXT("포즈 지시 저장"))).OnClicked_Lambda([this]()
-                            {
-                                Write(TEXT("add"), true);
-                                return FReply::Handled();
                             })
+                            [
+                                SNew(STextBlock).Text(FText::FromString(TEXT("이전 테이크 고스트")))
+                            ]
                         ]
-                        + SVerticalBox::Slot().AutoHeight()
+                        + SHorizontalBox::Slot().FillWidth(1)
                         [
-                            SNew(SButton).Text(FText::FromString(TEXT("본 수정 초기화"))).OnClicked_Lambda([this]()
+                            SAssignNew(GhostTake, STextComboBox).OptionsSource(&GhostTakes)
+                            .OnSelectionChanged_Lambda([this](TSharedPtr<FString> Choice, ESelectInfo::Type)
                             {
-                                const auto Scene = GetScene();
-                                FString Message;
-                                if (JJAnimReviewEngineCompat::ResetPreviewBones(
-                                    Scene ? Scene->GetPreviewMeshComponent() : nullptr, Message))
+                                if (bRefreshing)
                                 {
-                                    Scene->InvalidateViews();
+                                    return;
                                 }
-                                Status->SetText(FText::FromString(Message));
+                                if (Choice.IsValid() && GhostTakes.Contains(Choice))
+                                {
+                                    if (Choice != SelectedGhostTake)
+                                    {
+                                        LastGhostMessage.Reset();
+                                    }
+                                    SelectedGhostTake = Choice;
+                                    LoadGhost();
+                                }
+                            })
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0)
+                        [
+                            SNew(STextBlock).Text(FText::FromString(TEXT("고스트 옆 간격(cm)")))
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            SNew(SSpinBox<double>)
+                            .MinValue(-500.0).MaxValue(500.0)
+                            .MinSliderValue(-500.0).MaxSliderValue(500.0).Delta(10.0)
+                            .Value_Lambda([this]()
+                            {
+                                return GhostSpacingCm;
+                            })
+                            .OnValueChanged_Lambda([this](double Value)
+                            {
+                                GhostSpacingCm = FMath::Clamp(Value, -500.0, 500.0);
+                            })
+                        ]
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(SSeparator)
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        BuildNoteTools()
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(SSeparator)
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        BuildBrief()
+                    ]
+                    // SScrollBox sizes and scrolls by desired heights, so the list asks for 160 and still fills any spare room.
+                    + SScrollBox::Slot().FillSize(1)
+                    [
+                        SNew(SBox).HeightOverride(160)
+                        [
+                            SAssignNew(Rows, SScrollBox)
+                        ]
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(SSeparator)
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SAssignNew(Text, SJJAnimReviewNoteInput).HintText(FText::FromString(TEXT("주석 텍스트")))
+                        .Status([this](const FString& Message)
+                        {
+                            Status->SetText(FText::FromString(Message));
+                        })
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        BuildRangeTools()
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(SHorizontalBox)
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            SNew(SButton).Text(FText::FromString(TEXT("현재 위치에 추가"))).OnClicked_Lambda([this]()
+                            {
+                                Write(TEXT("add"), false);
+                                return FReply::Handled();
+                            })
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            SNew(SButton).Text(FText::FromString(TEXT("선택 주석 수정"))).OnClicked_Lambda([this]()
+                            {
+                                Write(TEXT("update"), false);
                                 return FReply::Handled();
                             })
                         ]
                     ]
-                ]
-                + SVerticalBox::Slot().AutoHeight().MaxHeight(120)
-                [
-                    SAssignNew(Attachments, SScrollBox)
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(SExpandableArea).InitiallyCollapsed(true)
+                        .HeaderContent()
+                        [
+                            SNew(STextBlock).Text(FText::FromString(TEXT("고급")))
+                        ]
+                        .BodyContent()
+                        [
+                            SNew(SVerticalBox)
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(SHorizontalBox)
+                                + SHorizontalBox::Slot().FillWidth(1)
+                                [
+                                    SAssignNew(Direction, STextComboBox).OptionsSource(&Directions).InitiallySelectedItem(Directions[0])
+                                ]
+                                + SHorizontalBox::Slot().FillWidth(1)
+                                [
+                                    SAssignNew(Amount, STextComboBox).OptionsSource(&Amounts).InitiallySelectedItem(Amounts[0])
+                                ]
+                            ]
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(SButton).Text(FText::FromString(TEXT("포즈 지시 저장"))).OnClicked_Lambda([this]()
+                                {
+                                    Write(TEXT("add"), true);
+                                    return FReply::Handled();
+                                })
+                            ]
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(SButton).Text(FText::FromString(TEXT("본 수정 초기화"))).OnClicked_Lambda([this]()
+                                {
+                                    const auto Scene = GetScene();
+                                    FString Message;
+                                    if (JJAnimReviewEngineCompat::ResetPreviewBones(
+                                        Scene ? Scene->GetPreviewMeshComponent() : nullptr, Message))
+                                    {
+                                        Scene->InvalidateViews();
+                                    }
+                                    Status->SetText(FText::FromString(Message));
+                                    return FReply::Handled();
+                                })
+                            ]
+                        ]
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(SBox).MaxDesiredHeight(120)
+                        [
+                            SAssignNew(Attachments, SScrollBox)
+                        ]
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SAssignNew(TargetPanel, SJJAnimReviewTargetPanel).Editor(Editor)
+                        .SelectedBones([this]()
+                        {
+                            return ExpandedSelection();
+                        })
+                        .SelectedRange([this]()
+                        {
+                            return bRangeFromSelection ? FIntPoint(-1, -1) : FIntPoint(StartFrame, FinishFrame);
+                        })
+                        .ForwardYaw([this]()
+                        {
+                            return bLoaded && !Bundle.bEstimatedProfile ? Bundle.ProfileSettings.ForwardYawOffset : FJJReviewCaptureSettings().ForwardYawOffset;
+                        })
+                        .Status([this](const FString& Message)
+                        {
+                            Status->SetText(FText::FromString(Message));
+                        })
+                    ]
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
                     SAssignNew(Status, STextBlock).AutoWrapText(true)
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SAssignNew(TargetPanel, SJJAnimReviewTargetPanel).Editor(Editor)
-                    .SelectedBones([this]()
-                    {
-                        return ExpandedSelection();
-                    })
-                    .SelectedRange([this]()
-                    {
-                        return bRangeFromSelection ? FIntPoint(-1, -1) : FIntPoint(StartFrame, FinishFrame);
-                    })
-                    .ForwardYaw([this]()
-                    {
-                        return bLoaded && !Bundle.bEstimatedProfile ? Bundle.ProfileSettings.ForwardYawOffset : FJJReviewCaptureSettings().ForwardYawOffset;
-                    })
-                    .Status([this](const FString& Message)
-                    {
-                        Status->SetText(FText::FromString(Message));
-                    })
                 ]
             ];
             if (const auto Scene = GetScene())
@@ -791,8 +807,14 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 ];
         }
 
+        void ShowBriefConflict()
+        {
+            Status->SetText(FText::FromString(TEXT("파일의 클립 방향이 바뀌었습니다. 저장하면 지금 쓰는 글로 덮어씁니다.")));
+        }
+
         void RefreshBrief()
         {
+            bBriefConflict = false;
             const bool bChanged = BriefAsset != Asset;
             if (bChanged)
             {
@@ -801,14 +823,19 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 BriefInput->SetText(FText::GetEmpty());
                 BriefInput->ClearImages();
             }
-            const bool bDirty = !bChanged && (!BriefInput->GetText().ToString().Equals(BriefExpected.Text, ESearchCase::CaseSensitive)
-                || !BriefInput->GetImages().IsEmpty());
+            const FString ExpectedText = BriefExpected.Text.Replace(TEXT("\r\n"), TEXT("\n"));
+            const bool bDirty = !bChanged && !BriefInput->GetText().ToString().Equals(ExpectedText, ESearchCase::CaseSensitive);
             FJJReviewBrief Read;
             FString Error;
             bBriefLoaded = !Asset.IsEmpty() && JJAnimReviewService::ReadBrief(Asset, Read, Error);
             if (bBriefLoaded)
             {
+                bBriefConflict = bDirty && !Read.Text.Replace(TEXT("\r\n"), TEXT("\n")).Equals(ExpectedText, ESearchCase::CaseSensitive);
                 BriefExpected = MoveTemp(Read);
+                if (bBriefConflict)
+                {
+                    ShowBriefConflict();
+                }
                 if (!bDirty)
                 {
                     BriefInput->SetText(FText::FromString(BriefExpected.Text));
@@ -916,6 +943,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             FinishFrame = INDEX_NONE;
             bRangeFromSelection = false;
             Selected = FJJReviewAnnotation();
+            PendingSelectionId.Reset();
         }
 
         void ShowAttachments()
@@ -1241,7 +1269,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 ResetInput();
                 AttachmentIndex = INDEX_NONE;
             }
-            const FString SelectedId = Selected.AnnotationId;
+            const FString SelectedId = Selected.AnnotationId.IsEmpty() ? PendingSelectionId : Selected.AnnotationId;
             bRefreshing = true;
             RestoreWeight();
             StopDrawing();
@@ -1253,6 +1281,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             if (!Anim || !JJAnimReviewService::ReadLatest(Anim->GetPathName(), Bundle, Takes, Error))
             {
                 bLoaded = false;
+                PendingSelectionId = SelectedId;
                 ResetGhostTakes();
                 Status->SetText(FText::FromString(Error.IsEmpty() ? TEXT("Open an AnimSequence.") : Error));
                 bRefreshing = false;
@@ -1261,6 +1290,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 return;
             }
             bLoaded = true;
+            PendingSelectionId.Reset();
             const auto* Restored = Bundle.Annotations.FindByPredicate([&](const FJJReviewAnnotation& Note)
             {
                 return Note.AnnotationId == SelectedId;
@@ -1979,6 +2009,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         FJJReviewBrief BriefExpected;
         FString BriefAsset;
         bool bBriefLoaded = false;
+        bool bBriefConflict = false;
         TSharedPtr<STextComboBox> Direction;
         TSharedPtr<STextComboBox> Amount;
         TArray<TSharedPtr<FString>> Directions;
@@ -1989,6 +2020,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         TArray<FJJReviewBundle> Takes;
         TMap<FString, int32> LastFrames;
         FJJReviewAnnotation Selected;
+        FString PendingSelectionId;
         FString Asset;
         bool bLoaded = false;
         bool bNotes = true;

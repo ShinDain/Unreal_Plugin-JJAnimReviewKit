@@ -1007,6 +1007,13 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
                 return bTargetA;
             }
         }
+        const bool bNewA = A.Check == TEXT("limb_direction") || A.Check == TEXT("limb_flip") || A.Check == TEXT("body_overlap");
+        const bool bNewB = B.Check == TEXT("limb_direction") || B.Check == TEXT("limb_flip") || B.Check == TEXT("body_overlap");
+        if (bNewA != bNewB)
+        {
+            return bNewA;
+        }
+
         return A.Measured / FMath::Max(A.Threshold, 1.e-6) > B.Measured / FMath::Max(B.Threshold, 1.e-6);
     });
     PendingHeader = TEXT("## 고칠 것\n");

@@ -15,6 +15,189 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
+
+namespace JJAnimReviewEngineCompatPrivate
+{
+    TArray<FTransform> ReferenceComponents(const FReferenceSkeleton& Reference)
+    {
+        TArray<FTransform> Result = Reference.GetRefBonePose();
+        for (int32 Index = 0; Index < Result.Num(); ++Index)
+        {
+            const int32 Parent = Reference.GetParentIndex(Index);
+            if (Parent != INDEX_NONE)
+            {
+                Result[Index] = Result[Index] * Result[Parent];
+            }
+        }
+        return Result;
+    }
+
+    void AddLimbs(const FReferenceSkeleton& Reference, FJJReviewCheckContext& Context)
+    {
+        const TArray<FTransform> Components = ReferenceComponents(Reference);
+        const TCHAR* Chains[][3] =
+        {
+            { TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l") },
+            { TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r") },
+            { TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l") },
+            { TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r") }
+        };
+        for (const auto& Chain : Chains)
+        {
+            const int32 Upper = Reference.FindBoneIndex(FName(Chain[0]));
+            const int32 Middle = Reference.FindBoneIndex(FName(Chain[1]));
+            const int32 End = Reference.FindBoneIndex(FName(Chain[2]));
+            if (Upper == INDEX_NONE || Middle == INDEX_NONE || End == INDEX_NONE)
+            {
+                continue;
+            }
+
+            FJJReviewLimb Limb;
+            Limb.Upper = Reference.GetBoneName(Upper);
+            Limb.Middle = Reference.GetBoneName(Middle);
+            Limb.End = Reference.GetBoneName(End);
+            const FVector U = Components[Middle].GetLocation() - Components[Upper].GetLocation();
+            const FVector V = Components[End].GetLocation() - Components[Middle].GetLocation();
+            Limb.ReferenceBendDegrees = JJAnimReviewChecks::BendDegrees(U, V);
+            if (Limb.ReferenceBendDegrees >= 2)
+            {
+                const FVector Normal = Components[Middle].InverseTransformVectorNoScale(FVector::CrossProduct(U, V).GetSafeNormal());
+                if (!Normal.IsNearlyZero())
+                {
+                    int32 AxisIndex = 0;
+                    for (int32 Index = 1; Index < 3; ++Index)
+                    {
+                        if (FMath::Abs(Normal[Index]) > FMath::Abs(Normal[AxisIndex]))
+                        {
+                            AxisIndex = Index;
+                        }
+                    }
+                    Limb.Axis[AxisIndex] = FMath::Sign(Normal[AxisIndex]);
+                }
+            }
+            Context.Limbs.Add(Limb);
+        }
+    }
+
+    void AddShape(TArray<FJJReviewBodyShape>& Shapes, const FVector& Center,
+        const FVector& Axis, double HalfLength, double Radius)
+    {
+        if (Radius <= 0 || !FMath::IsFinite(Radius) || !FMath::IsFinite(HalfLength))
+        {
+            return;
+        }
+        FJJReviewBodyShape Shape;
+        Shape.Start = Center - Axis * HalfLength;
+        Shape.End = Center + Axis * HalfLength;
+        Shape.Radius = Radius;
+        Shapes.Add(Shape);
+    }
+
+    bool IsBodyPair(const FString& First, const FString& Second)
+    {
+        const FString Opposite = First.EndsWith(TEXT("_l")) ? TEXT("_r") : TEXT("_l");
+        const bool bArm = First == TEXT("lowerarm_l") || First == TEXT("lowerarm_r")
+            || First == TEXT("hand_l") || First == TEXT("hand_r");
+        if (bArm)
+        {
+            return Second == TEXT("pelvis") || Second.StartsWith(TEXT("spine_")) || Second == TEXT("head")
+                || Second == TEXT("thigh_l") || Second == TEXT("thigh_r")
+                || Second == TEXT("calf_l") || Second == TEXT("calf_r")
+                || Second == TEXT("upperarm") + Opposite || Second == TEXT("lowerarm") + Opposite
+                || Second == TEXT("hand") + Opposite;
+        }
+        const bool bLeg = First == TEXT("calf_l") || First == TEXT("calf_r")
+            || First == TEXT("foot_l") || First == TEXT("foot_r");
+        return bLeg && (Second == TEXT("thigh") + Opposite || Second == TEXT("calf") + Opposite || Second == TEXT("foot") + Opposite);
+    }
+
+    void AddBodyPairs(const USkeletalMesh* Mesh, const UPhysicsAsset* Physics, FJJReviewCheckContext& Context)
+    {
+        if (!Mesh || !Physics)
+        {
+            return;
+        }
+        const FReferenceSkeleton& Reference = Mesh->GetRefSkeleton();
+        const TArray<FTransform> Components = ReferenceComponents(Reference);
+        TMap<int32, TArray<FJJReviewBodyShape>> ByBone;
+        for (const USkeletalBodySetup* Body : Physics->SkeletalBodySetups)
+        {
+            if (!Body)
+            {
+                continue;
+            }
+            const int32 Bone = Reference.FindBoneIndex(Body->BoneName);
+            if (Bone == INDEX_NONE)
+            {
+                continue;
+            }
+            TArray<FJJReviewBodyShape>& Shapes = ByBone.FindOrAdd(Bone);
+            for (const FKSphylElem& Capsule : Body->AggGeom.SphylElems)
+            {
+                AddShape(Shapes, Capsule.Center, Capsule.Rotation.RotateVector(FVector::ZAxisVector), Capsule.Length * 0.5, Capsule.Radius);
+            }
+            for (const FKSphereElem& Sphere : Body->AggGeom.SphereElems)
+            {
+                AddShape(Shapes, Sphere.Center, FVector::ZeroVector, 0, Sphere.Radius);
+            }
+            for (const FKBoxElem& Box : Body->AggGeom.BoxElems)
+            {
+                const FVector Size(Box.X, Box.Y, Box.Z);
+                int32 Longest = 0;
+                for (int32 Index = 1; Index < 3; ++Index)
+                {
+                    if (Size[Index] > Size[Longest])
+                    {
+                        Longest = Index;
+                    }
+                }
+                FVector Axis = FVector::ZeroVector;
+                Axis[Longest] = 1;
+                const double Radius = Size.GetMin() * 0.5;
+                AddShape(Shapes, Box.Center, Box.Rotation.RotateVector(Axis),
+                    FMath::Max(0.0, Size[Longest] * 0.5 - Radius), Radius);
+            }
+        }
+
+        TArray<int32> Bones;
+        ByBone.GetKeys(Bones);
+        Bones.Sort();
+        for (int32 First : Bones)
+        {
+            const FName FirstBone = Reference.GetBoneName(First);
+            const FString FirstName = FirstBone.ToString().ToLower();
+            for (int32 Second : Bones)
+            {
+                const FName SecondBone = Reference.GetBoneName(Second);
+                const FString SecondName = SecondBone.ToString().ToLower();
+                if (!IsBodyPair(FirstName, SecondName) || (Second < First && IsBodyPair(SecondName, FirstName)))
+                {
+                    continue;
+                }
+                FJJReviewBodyPair Pair;
+                Pair.FirstBone = FirstBone;
+                Pair.SecondBone = SecondBone;
+                for (const FJJReviewBodyShape& A : ByBone.FindChecked(First))
+                {
+                    for (const FJJReviewBodyShape& B : ByBone.FindChecked(Second))
+                    {
+                        FJJReviewBodyShapePair Shapes;
+                        Shapes.First = A;
+                        Shapes.Second = B;
+                        Shapes.ReferenceOverlap = FMath::Max(0.0,
+                            JJAnimReviewChecks::OverlapDepth(A, Components[First], B, Components[Second]));
+                        Pair.Shapes.Add(Shapes);
+                    }
+                }
+                if (!Pair.Shapes.IsEmpty())
+                {
+                    Context.BodyPairs.Add(MoveTemp(Pair));
+                }
+            }
+        }
+    }
+}
 
 namespace JJAnimReviewEngineCompat
 {
@@ -43,6 +226,9 @@ namespace JJAnimReviewEngineCompat
             }
         }
         const UPhysicsAsset* Physics = Mesh ? Mesh->GetPhysicsAsset() : nullptr;
+        // A54: reference skeleton bend axes and supported PhysicsAsset shapes.
+        JJAnimReviewEngineCompatPrivate::AddLimbs(Animation->GetSkeleton()->GetReferenceSkeleton(), Result);
+        JJAnimReviewEngineCompatPrivate::AddBodyPairs(Mesh, Physics, Result);
         if (Physics)
         {
             for (const UPhysicsConstraintTemplate* Template : Physics->ConstraintSetup)

@@ -1,6 +1,6 @@
 # AI 애니메이션 리뷰 사용 안내
 
-애니메이션 생성·수정을 맡은 AI(Claude/Codex)가 따르는 규칙이다. 리뷰 도구는 에셋을 수정·저장하지 않는다. 결과는 `Saved/JJAnimReview/` 아래 리뷰 묶음뿐이다.
+애니메이션 생성·수정을 맡은 AI(Claude/Codex)가 따르는 규칙이다. 리뷰 도구는 에셋을 수정·저장하지 않는다. 결과는 `Saved/JJAnimReview/` 아래 리뷰 묶음과 몽타주 경계 보고서다.
 
 ## 수정 루프
 
@@ -16,7 +16,9 @@
 4. 수치·주석 전체가 필요할 때만 `review.json`, 포즈 원본이 필요할 때만 `pose.json`(크다, 수 MB)을 읽는다.
 5. 승인된 작성 도구로 수정하고 같은 명령으로 다시 검사한다. 실패가 사라지고 사용자 주석이 모두 해결될 때까지 반복한다.
 
-## 검사 7종 (기본 임계값, 프로필로 변경)
+6. 몽타주를 만들거나 구간을 바꿨다면 마지막에 몽타주 경계 검사를 한 번 실행한다.
+
+## 검사 10종 (기본 임계값, 프로필로 변경)
 
 | id | 내용 | 기본 |
 |---|---|---|
@@ -27,9 +29,14 @@
 | `root_discontinuity` | 프레임 간 루트 이동 급변 | 10 cm |
 | `loop_mismatch` | 루프 에셋의 처음·끝 포즈 차이 | 2 cm |
 | `socket_drift` | 프로필에 지정한 소켓·본 쌍의 거리 변화 | 2 cm |
+| `limb_direction` | 팔꿈치·무릎의 로컬 굽힘 법선이 관절 축에서 벗어난 각도 | 60 deg (failed) |
+| `limb_flip` | 앞 축을 뒤 축에 맞춘 뒤 측정한 극 방향의 변화량(1/30초 기준) | 24 deg (failed) |
+| `body_overlap` | 지정한 팔다리와 몸 도형의 겹침에서 기준 자세 겹침을 뺀 깊이 | 3 cm (warning, UEFN 마네킹 failed) |
 
 - 설정 우선순위는 `-Profile` DataAsset → 스켈레톤별 JSON → 본 이름 추정이다. 추정 결과에는 경고가 붙고 오탐일 수 있다. DataAsset 프로필은 직접 만들거나 저장하지 않는다. AI는 아래 설정 JSON을 작성할 수 있다.
 - `joint_limits`는 PhysicsAsset 제약을 swing/twist로 근사하며 Free·Locked 축은 제외한다. 검사별 `severity`가 failed 또는 warning을 정한다. 추정 프로필의 joint_limits 기본값은 warning이다. 메시지의 axis·angle·limit·motion을 확인한다.
+- limb_direction은 기준 자세 굽힘이 2도 이상인 팔다리의 가장 가까운 로컬 좌표축을 사용한다. 기준 굽힘이 15도 미만이면 클립에서 10도 넘게 굽힌 샘플로 부호를 정한다. 굽힘 35도 초과에서 임계 각도를 넘거나, 굽힘 10도 초과에서 임계값과 120도 중 큰 각도를 넘으면 지적한다. limb_flip은 양 샘플 굽힘이 20도 초과일 때 검사한다.
+- 두 굽힘 검사는 upperarm/lowerarm/hand, thigh/calf/foot의 _l/_r 이름을 사용한다. 손목·발목·목의 꺾임은 보지 않는다. body_overlap은 PhysicsAsset의 캡슐·구·상자를 근사하여 팔/다리와 지정 몸 본의 쌍을 확인한다. 보고의 with=는 상대 본이다. 옷·무기는 고려하지 않는다. 일부러 몸에 손을 대는 동작이라면 먼저 -Sources를 지정하고 필요하면 -Skip="body_overlap:의도된 접촉"으로 이유를 남긴다. 사용할 본·축·도형 쌍이 없으면 생략한다.
 - `bGroundFromClip`이 true이면 발 본별 클립 최저 Z와 수평 속도 상한 `EstimatedContactMaxHorizontalSpeedCmPerSecond`(기본 50cm/s)을 접지에 적용한다. 추정 프로필은 true다. false이면 설정된 바닥 높이와 수직 속도 기준을 쓴다.
 - 검사는 앞 10000 샘플까지만 계산한다(경고로 표시). 내용 식별과 루프 끝점은 전체 포즈를 쓴다.
 
@@ -60,7 +67,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 }
 ```
 
-설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·loop_mismatch·joint_limits의 자식 본·테이크 차이를 제외한다. 직접 지정한 발·관통·소켓 쌍은 검사한다.
+설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·loop_mismatch·joint_limits의 자식 본·limb_direction과 limb_flip의 가운데 본·body_overlap의 양쪽 본·테이크 차이에서 일치하는 본을 제외한다. 직접 지정한 발·관통·소켓 쌍은 검사한다.
 
 ## 실패 판정과 알려진 한계
 
@@ -94,7 +101,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 - 편집 뒤 재생성 전 주석 저장은 거부된다. 포즈·Notify 시작 시각은 take 식별에 포함되고, 커브·Notify 이름 자체는 포함하지 않는다. 일반 순서는 리뷰 묶음 생성 → 탭 새로고침 → 주석이다.
 
 - `review.md`(최대 6000 UTF-8 바이트)만으로 판단할 수 있으면 다른 파일을 열지 않는다.
-- 고칠 것은 본 없는 실패를 먼저 표시하고, 이어서 대상 검사 실패(`box_contact`, `box_inside`, `partner_distance`), 나머지 실패, 경고 순서로 최대 20줄까지 표시한다. 각 그룹 안에서는 임계값 대비 비율이 큰 순서다. 주석은 문장을 자르지 않으며 예산을 넘는 항목을 생략하고 다음 항목을 시도한다. 생략 수와 전체 결과는 JSON으로 확인한다. 통과 합계 옆에 skipped 검사 이름·개수를 표시한다.
+- 고칠 것은 본 없는 실패를 먼저 표시하고, 이어서 대상 검사 실패(`box_contact`, `box_inside`, `partner_distance`), 새 검사 실패(limb_direction, limb_flip, body_overlap), 나머지 실패, 새 검사 경고, 나머지 경고 순서로 최대 20줄까지 표시한다. 각 그룹 안에서는 임계값 대비 비율이 큰 순서다. 주석은 문장을 자르지 않으며 예산을 넘는 항목을 생략하고 다음 항목을 시도한다. 생략 수와 전체 결과는 JSON으로 확인한다. 통과 합계 옆에 skipped 검사 이름·개수를 표시한다.
 - 이미지(`sheet.png`)는 **사용자가 연기·느낌 판단을 요청했을 때만** 연다. 기계적 오류는 숫자로 판단한다.
 - 커맨드렛에서 `-Sheet`를 주면 시트를 건너뛰고 이유가 경고에 남는다. 시트가 필요한 경우 AI는 창 없는 에디터로 시트를 만들 수 있다(2026-12-23 Claude 확인). 사용자 에디터가 열려 있으면 실행 전에 알린다.
 
@@ -113,9 +120,22 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
   `경로`와 `출력`은 AnimSequence 오브젝트 경로와 출력 문자열로 지정한다.
 - 시트의 정면은 UE 마네킹의 메시 +Y를 가정한다(`ForwardYawOffset=90` 기본). 명시 프로필의 `Settings.ForwardYawOffset`으로 덮어쓴다. `YawDegrees`는 그 정면 기준 각도이며 마지막 각도는 항상 elevated다. 각도가 하나면 그 한 장도 elevated다.
 
+## 몽타주 경계 검사
+
+```text
+UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/AM_Example.AM_Example -nullrhi -unattended -nosplash
+```
+
+AnimMontage 경로를 커맨드렛, 콘솔의 JJAnimReview.Create 또는 Python create_review에 전달한다. 선택 인자는 -Profile과 -Output이며 -Sources, -Loop, -Skip, -Sheet 및 create_review_with_sheet 요청은 실행 오류(2)다. 결과는 에셋 폴더의 montage.md 하나이며 매 실행 교체한다. 종료 코드 0/1/2는 클립 검사와 같다.
+
+- 고칠 것에는 슬롯, 경계 시각, 앞·뒤 클립과 소스 프레임, 가장 큰 회전(15deg 초과) 및 위치(5cm 초과) 튐 또는 0.02초 초과 빈 구간을 표시한다. 양쪽 클립 내 1/30초 움직임의 큰 값을 경계 차이에서 뺀다. 자동 섹션 연결로 이어지지 않는 경계는 참고에 적으며, 없는 클립·가산 클립 등은 비교 안 함으로 표시한다.
+- 구성에는 세그먼트와 재생 속도·반복·섹션 연결, 노티파이에는 첫 슬롯 기준 시각과 클립 프레임(구간 노티파이는 시작과 끝)을 적는다. 6000 UTF-8 바이트 상한과 생략 수를 확인한다.
+- 접촉 순간을 시트에 넣으려면 montage.md의 노티파이 줄에서 클립 프레임을 읽고 클립별 JJReviewCaptureSettings의 frames에 0, 마지막 프레임과 함께 넣는다. frames를 지정하면 자동 프레임 선택은 사용하지 않는다.
+- 각 AnimSequence의 검사도 따로 실행한다. 몽타주 검사에서는 다른 몽타주와의 블렌드, 코드의 JumpToSection, 재생 중 속도 변경, 블렌드 구간 포즈를 고려하지 않는다. 메시 위치를 코드가 옮기는 몽타주는 위치 튐이 게임과 다를 수 있다.
+
 ## 다른 진입점
 
-- 에디터 콘솔: `JJAnimReview.Create <AnimSequence> [Profile or -] [Output]`(검사만), `JJAnimReview.Sheet <AnimSequence> [Profile or -] [Output]`(검사 + 시트).
+- 에디터 콘솔: `JJAnimReview.Create <AnimSequence 또는 AnimMontage> [Profile or -] [Output]`(검사만), `JJAnimReview.Sheet <AnimSequence> [Profile or -] [Output]`(검사 + 시트).
 - 에디터 Python(게임 스레드): `unreal.JJAnimReviewLibrary.create_review(asset, profile, output)`, `create_review_with_sheet(asset, profile, output, settings)` → (종료 코드, 테이크 폴더, 오류). asset·profile·output은 경로 문자열이다.
 - 애니메이션 에디터 툴바: "리뷰 묶음 만들기"(검사 + 시트), "리뷰 주석"(주석 탭).
 

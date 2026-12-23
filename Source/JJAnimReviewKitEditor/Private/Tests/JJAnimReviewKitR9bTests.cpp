@@ -6,6 +6,7 @@
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/DebugSkelMeshComponent.h"
 #include "Dom/JsonObject.h"
+#include "Components/LineBatchComponent.h"
 #include "Editor.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"

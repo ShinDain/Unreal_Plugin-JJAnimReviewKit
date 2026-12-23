@@ -1,14 +1,15 @@
 # JJAnimReviewKit 유지보수 지침
 
 - UE 5.8 / Win64 전용 Editor 플러그인이다. 독립 저장소이며 Ter 모듈·헤더·설정에 의존하지 않는다.
-- AnimSequence와 DataAsset 프로필은 읽기 전용이며 DataAsset은 사용자가 생성한다. AI는 `ReviewProfiles/` JSON 설정 파일을 작성할 수 있고 플러그인 코드는 읽기만 한다. 파일 출력은 `Saved/JJAnimReview/` 아래로 제한한다(명시 본 그룹 저장은 예외).
-- 현재 구현 범위는 R0~R10(검사·캡처·주석 UI·비교·고스트·설정/원본 기준 리뷰·상호작용 대상 육면체·상대 캐릭터·클립 전체 방향·이미지 입력)다. 빌드·headless 검증과 미확인 GUI 동작을 구분해 보고한다.
+- AnimSequence, AnimMontage와 DataAsset 프로필은 읽기 전용이며 DataAsset은 사용자가 생성한다. AI는 `ReviewProfiles/` JSON 설정 파일을 작성할 수 있고 플러그인 코드는 읽기만 한다. 파일 출력은 `Saved/JJAnimReview/` 아래로 제한한다(명시 본 그룹 저장은 예외).
+- 현재 구현 범위는 R0~R11(검사·캡처·주석 UI·비교·고스트·설정/원본 기준 리뷰·상호작용 대상 육면체·상대 캐릭터·클립 전체 방향·이미지 입력·몽타주 경계)다. 빌드·headless 검증과 미확인 GUI 동작을 구분해 보고한다.
 - 모든 리뷰 생성 진입점은 `JJAnimReviewService::Run`을 공유한다. UObject 접근은 게임 스레드에서 동기 수행하며, 비활성 상태에는 Tick·타이머·매 프레임 콜백이 없다.
-- 에셋·포즈·Persona·캡처 엔진 API 호출은 `JJAnimReviewEngineCompat.*`에 모으고 `PORTING.md`의 가정 ID를 연결한다. Core 파일/문자열/직렬화 API와 진입점 등록은 각 책임 파일에 둔다.
+- 에셋·포즈·Persona·캡처·몽타주 엔진 API 호출은 `*Compat.cpp`에 모으고 `PORTING.md`의 가정 ID를 연결한다. Core 파일/문자열/직렬화 API와 진입점 등록은 각 책임 파일에 둔다.
 - 엔진 소스 수정, 엔진 `Private` 헤더 include, 내부 클래스 접근, private 접근 트릭, 엔진 버전 분기 매크로를 금지한다. 공개 경로가 없으면 기능을 건너뛰고 근거·대안을 인계한다.
 - 다른 엔진으로 이식할 때 새 버전 공개 API를 직접 확인 → 호환 계층·가정 근거 갱신 → Claude 이식 테스트 → 에디터 빌드 → GUI 확인 순서로 진행한다. 현재 구현에 다른 버전 지원을 추가하지 않는다.
 - 자동화 테스트는 Claude 담당이다. 계산·직렬화·마크다운·수명 규칙은 UObject와 렌더 없이 호출 가능한 함수로 유지한다.
 - 기존 리뷰를 읽지 못하면 빈 주석으로 덮어쓰지 않는다. `review.json`이 영속 원본이고 `review.md`는 파생 요약이다.
+- AnimMontage는 공통 Run에서 분기해 세그먼트 AnimSequence를 샘플링한다. Store 잠금과 .next 교체 저장으로 에셋 폴더의 montage.md를 갱신한다. 선택 인자는 Profile·Output이며 take·주석·시트·기존 리뷰 비교는 생성하지 않는다.
 - review.json v3는 v2 기록을 읽기 시 메모리에서만 보완한다. pose.json은 v2다. 클립 설정은 에셋별 `clip.json` v1로 잠금 안에서 저장하며, 원본·직전 포즈는 현재 설정으로 다시 검사한다. 실패 판정은 원본에 없거나 원본보다 악화된 지적과 본 없는 실패를 반영한다.
 - 에셋별 `brief.json` v1은 클립 전체 방향(최대 800자)과 `notes/brief/<GUID>.png|jpg` 경로를 보관한다. 탭의 Expected 대조와 Store 잠금·교체 저장을 거치며, 테이크 사본을 만들지 않는다. Prune은 notes/brief를 보호한다. 리뷰/포즈/클립/대상 JSON 형식은 그대로 유지한다.
 - 에셋별 `targets.json` v2는 사용자 배치 패널만 저장하며(v1은 읽기 시 메모리에서 보완) Store의 잠금과 읽은 값 대조를 거친다. 리뷰 생성 시 테이크에 사본을 남긴다. 사본은 core transaction에 포함하지 않는다. `box_contact`·`box_inside`·`partner_distance`는 원본 비교 대상에서 제외한다. `attach_me`의 자동 발 검사 제외는 리뷰 Clip 사본에만 기록한다.

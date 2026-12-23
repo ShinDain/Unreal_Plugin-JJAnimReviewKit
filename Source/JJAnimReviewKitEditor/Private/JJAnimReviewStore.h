@@ -16,6 +16,7 @@ public:
     bool ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Error);
     bool ReadBrief(FJJReviewBrief& Brief, FString& Error) const;
     bool SaveBrief(const FJJReviewBrief& Brief, FString& Error) const;
+    bool SaveMontage(const FString& Markdown, FString& Error) const;
     bool ReadClip(FJJReviewClipInfo& Clip, FString& Error) const;
     bool SaveClip(const FJJReviewClipInfo& Clip, FString& Error) const;
     bool ReadTargets(FJJReviewTargets& Targets, FString& Error, const FString& Take = FString()) const;

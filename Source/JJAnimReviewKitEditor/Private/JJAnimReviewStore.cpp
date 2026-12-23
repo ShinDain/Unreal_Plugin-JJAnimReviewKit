@@ -318,6 +318,27 @@ bool FJJAnimReviewStore::SaveBrief(const FJJReviewBrief& Brief, FString& Error) 
     return true;
 }
 
+bool FJJAnimReviewStore::SaveMontage(const FString& Markdown, FString& Error) const
+{
+    using namespace JJAnimReviewStorePrivate;
+    if (!WriteLock)
+    {
+        Error = TEXT("Montage review requires the asset write lock");
+        return false;
+    }
+
+    const FString Path = AssetDirectory / TEXT("montage.md");
+    const FString Staged = Path + TEXT(".next");
+    // A56: reuse the brief.json same-directory replacement policy.
+    if (!SaveText(Staged, Markdown)
+        || !MoveFileExW(*Staged, *Path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        Error = TEXT("Cannot save montage.md: ") + Path;
+        return false;
+    }
+    return true;
+}
+
 bool FJJAnimReviewStore::ReadClip(FJJReviewClipInfo& Clip, FString& Error) const
 {
     const FString Path = AssetDirectory / TEXT("clip.json");

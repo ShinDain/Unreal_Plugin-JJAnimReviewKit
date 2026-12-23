@@ -202,7 +202,7 @@ void SJJAnimReviewNoteInput::Construct(const FArguments& Args)
 
 FText SJJAnimReviewNoteInput::GetText() const
 {
-    return TextBox->GetText();
+    return FText::FromString(TextBox->GetText().ToString().Replace(TEXT("\r\n"), TEXT("\n")));
 }
 
 void SJJAnimReviewNoteInput::SetText(const FText& Text)
