@@ -43,7 +43,7 @@ UE 5.8 에디터 플러그인. AI가 만든 AnimSequence와 AnimMontage 경계�
 
 ## 프로필
 
-설정은 명시 `JJAnimReviewProfile` DataAsset, 플러그인의 `ReviewProfiles/<스켈레톤 키>.json`, 본 이름 추정 순으로 적용한다. 발 본·접지·소켓 쌍·무시 본 패턴·검사별 임계값과 등급을 지정할 수 있다. UEFN 마네킹용 설정 JSON을 제공하며 추정일 때는 경고가 붙는다. 검사 10종에는 팔꿈치·무릎 굽힘 방향과 순간 뒤집힘, PhysicsAsset 기반 팔다리·몸 겹침이 포함된다.
+설정은 명시 `JJAnimReviewProfile` DataAsset, 플러그인의 `ReviewProfiles/<스켈레톤 키>.json`, 본 이름 추정 순으로 적용한다. 발 본·접지·소켓 쌍·무시 본 패턴·검사별 임계값과 등급을 지정할 수 있다. UEFN 마네킹용 설정 JSON을 제공하며 추정일 때는 경고가 붙는다. 검사 11종에는 회전·위치 튐, 팔꿈치·무릎 굽힘 방향과 순간 뒤집힘, PhysicsAsset 기반 팔다리·몸 겹침이 포함된다. 튐은 주변 움직임 대비 초과분을 계산하고 같은 부위의 동시 튐 지적은 Markdown에서 묶는다. 여러 클립은 `-Assets="<오브젝트 경로>,<오브젝트 경로>"`로 순서대로 검사할 수 있다.
 
 ## 스크린샷
 

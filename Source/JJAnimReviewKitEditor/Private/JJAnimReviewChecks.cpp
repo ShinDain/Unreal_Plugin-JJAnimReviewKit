@@ -4,6 +4,9 @@
 
 namespace JJAnimReviewChecksPrivate
 {
+    constexpr double ArmDistanceMultiplier = 2.0;
+    constexpr double WarningThresholdFraction = 0.5;
+
     FTransform Bone(const FJJReviewPoseSample& Sample, int32 Index)
     {
         return Sample.ComponentTransforms[Index].ToTransform();
@@ -19,7 +22,9 @@ namespace JJAnimReviewChecksPrivate
         const FString& Unit, const FString& Message, int32 PreviousJointIndex = INDEX_NONE)
     {
         const int32 PreviousIndex = Check == TEXT("joint_limits") ? PreviousJointIndex : Results.Num() - 1;
-        if (Results.IsValidIndex(PreviousIndex))
+        const bool bExactRange = Check == TEXT("pop") || Check == TEXT("pop_distance")
+            || Check == TEXT("root_discontinuity") || Check == TEXT("limb_flip");
+        if (!bExactRange && Results.IsValidIndex(PreviousIndex))
         {
             FJJReviewCheckResult& Last = Results[PreviousIndex];
             const int32 AxisEnd = Message.Find(TEXT(" angle="));
@@ -56,6 +61,143 @@ namespace JJAnimReviewChecksPrivate
         return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(A.GetSafeNormal() | B.GetSafeNormal(), -1.0, 1.0)));
     }
 
+    double IntervalScale(const FJJReviewPoseData& Pose, int32 Index, double TargetInterval)
+    {
+        const double Delta = Pose.Samples[Index + 1].TimeSeconds - Pose.Samples[Index].TimeSeconds;
+        const double SourceInterval = static_cast<double>(Pose.RateDenominator) / Pose.RateNumerator;
+        if (Delta <= 0 || (Index + 1 == Pose.Samples.Num() - 1 && Delta < SourceInterval * 0.5))
+        {
+            return 0;
+        }
+        return TargetInterval / Delta;
+    }
+
+    void ReportExcess(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FString& Key, const FJJReviewCheckSettings& Setting, FName Name,
+        int32 Index, bool bReturning, double Value, double Limit, const FString& Unit)
+    {
+        const int32 First = Pose.Samples[Index + (bReturning ? 1 : 0)].SourceFrame;
+        const int32 Last = Pose.Samples[Index + 1].SourceFrame;
+        if (Value > Limit)
+        {
+            Add(Results, Key, Setting.Severity, Name, First, Last, Value, Limit, Unit, TEXT(""));
+        }
+        else if (Key != TEXT("root_discontinuity") && Value > Limit * WarningThresholdFraction)
+        {
+            Add(Results, Key, TEXT("warning"), Name, First, Last, Value,
+                Limit * WarningThresholdFraction, Unit, TEXT(""));
+        }
+    }
+
+    TArray<bool> ArmBones(const FJJReviewPoseData& Pose, const FJJReviewCheckContext& Context)
+    {
+        TArray<bool> Result;
+        Result.Init(false, Pose.BoneNames.Num());
+        for (const FJJReviewLimb& Limb : Context.Limbs)
+        {
+            if (Limb.Upper == TEXT("upperarm_l") || Limb.Upper == TEXT("upperarm_r"))
+            {
+                const int32 Upper = Pose.BoneNames.IndexOfByKey(Limb.Upper);
+                if (Result.IsValidIndex(Upper))
+                {
+                    Result[Upper] = true;
+                }
+            }
+        }
+        for (int32 Index = 0; Index < Result.Num(); ++Index)
+        {
+            const int32 Parent = Pose.ParentIndices[Index];
+            if (Parent >= 0 && Parent < Index && Result[Parent])
+            {
+                Result[Index] = true;
+            }
+        }
+        return Result;
+    }
+
+    void EvaluateVectorPops(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context,
+        const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
+    {
+        const bool bRoot = Key == TEXT("root_discontinuity");
+        const bool bRotation = Key == TEXT("pop");
+        const TArray<bool> Arms = Key == TEXT("pop_distance") ? ArmBones(Pose, Context) : TArray<bool>();
+        const double SourceInterval = static_cast<double>(Pose.RateDenominator) / Pose.RateNumerator;
+        const FString Unit = bRotation ? TEXT("deg") : TEXT("cm");
+        const int32 BoneCount = bRoot ? 1 : Pose.BoneNames.Num();
+        for (int32 B = 0; B < BoneCount; ++B)
+        {
+            const FName Name = Pose.BoneNames[B];
+            if (!bRoot && JJAnimReviewFindings::IsIgnoredBone(Name, Profile.IgnoredBones))
+            {
+                continue;
+            }
+            const double Limit = Setting.Threshold * (Arms.IsValidIndex(B) && Arms[B] ? ArmDistanceMultiplier : 1.0);
+            TArray<TOptional<FVector>> Changes;
+            Changes.SetNum(Count - 1);
+            for (int32 Index = 0; Index < Changes.Num(); ++Index)
+            {
+                const double Scale = IntervalScale(Pose, Index, SourceInterval);
+                if (Scale <= 0)
+                {
+                    continue;
+                }
+                const FJJReviewPoseSample& First = Pose.Samples[Index];
+                const FJJReviewPoseSample& Last = Pose.Samples[Index + 1];
+                const FTransform A = bRoot ? First.RootMotion.ToTransform() : Bone(First, B);
+                const FTransform Z = bRoot ? Last.RootMotion.ToTransform() : Bone(Last, B);
+                if (bRotation)
+                {
+                    FQuat Delta = Z.GetRotation() * A.GetRotation().Inverse();
+                    Delta.EnforceShortestArcWith(FQuat::Identity);
+                    Changes[Index] = Delta.GetRotationAxis() * (FMath::RadiansToDegrees(Delta.GetAngle()) * Scale);
+                }
+                else
+                {
+                    Changes[Index] = (Z.GetTranslation() - A.GetTranslation()) * Scale;
+                }
+            }
+
+            auto ChangeAt = [&](int32 Index) -> const FVector*
+            {
+                if (Changes.IsValidIndex(Index) && Changes[Index].IsSet())
+                {
+                    return &Changes[Index].GetValue();
+                }
+                return nullptr;
+            };
+            for (int32 Index = 0; Index < Changes.Num(); ++Index)
+            {
+                const FVector* Current = ChangeAt(Index);
+                if (!Current)
+                {
+                    continue;
+                }
+                const FVector* Prior = ChangeAt(Index - 1);
+                const FVector* Next = ChangeAt(Index + 1);
+                const FVector* After = ChangeAt(Index + 2);
+                const FVector BeforeChange = Prior ? *Prior : FVector::ZeroVector;
+                const FVector NextChange = Next ? *Next : FVector::ZeroVector;
+                const double BeforeSize = BeforeChange.Size();
+                const double NextSize = NextChange.Size();
+                double Remaining = 0;
+                if (Prior || Next)
+                {
+                    const FVector Average = (BeforeChange + NextChange) / ((Prior && Next) ? 2.0 : 1.0);
+                    Remaining = (*Current - Average).Size() - FMath::Max(BeforeSize, NextSize);
+                }
+                double Returning = 0;
+                if (Next && (Prior || After))
+                {
+                    const double AfterSize = After ? After->Size() : 0;
+                    Returning = (*Current - *Next).Size() * 0.5 - FMath::Max(BeforeSize, AfterSize);
+                }
+                ReportExcess(Results, Pose, Key, Setting, Name, Index, Returning >= Remaining,
+                    FMath::Max(Remaining, Returning), Limit, Unit);
+            }
+        }
+    }
+
     struct FLimbSample
     {
         double Bend = 0;
@@ -76,6 +218,53 @@ namespace JJAnimReviewChecksPrivate
         Result.Axis = (U + V).GetSafeNormal();
         Result.Pole = (U - Result.Axis * (U | Result.Axis)).GetSafeNormal();
         return Result;
+    }
+
+    double LimbTurn(const FLimbSample& Prior, const FLimbSample& Sample)
+    {
+        const FQuat Transport = FQuat::FindBetweenNormals(Prior.Axis, Sample.Axis);
+        return VectorAngle(Transport.RotateVector(Prior.Pole), Sample.Pole);
+    }
+
+    void EvaluateLimbFlips(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const TArray<FLimbSample>& Samples, const FString& Key, const FJJReviewCheckSettings& Setting, FName Middle)
+    {
+        TArray<double> Changes;
+        Changes.Init(0, Samples.Num() - 1);
+        for (int32 Index = 0; Index < Changes.Num(); ++Index)
+        {
+            const FLimbSample& Prior = Samples[Index];
+            const FLimbSample& Sample = Samples[Index + 1];
+            const double Scale = IntervalScale(Pose, Index, 1.0 / 30.0);
+            if (Scale <= 0 || Sample.Bend <= 20 || Prior.Bend <= 20 || Sample.Axis.IsNearlyZero()
+                || Prior.Axis.IsNearlyZero() || Sample.Pole.IsNearlyZero() || Prior.Pole.IsNearlyZero())
+            {
+                continue;
+            }
+            Changes[Index] = LimbTurn(Prior, Sample) * Scale;
+        }
+
+        auto ChangeAt = [&](int32 Index)
+        {
+            return Changes.IsValidIndex(Index) ? Changes[Index] : 0.0;
+        };
+        for (int32 Index = 0; Index < Changes.Num(); ++Index)
+        {
+            const double Before = ChangeAt(Index - 1);
+            const double Current = Changes[Index];
+            const double Next = ChangeAt(Index + 1);
+            const double Remaining = Current - FMath::Max(Before, Next);
+            double Returning = 0;
+            if (Current > 0 && Next > 0)
+            {
+                const double Delta = Pose.Samples[Index + 2].TimeSeconds - Pose.Samples[Index].TimeSeconds;
+                // Compare the two-step turn using the average interval, then halve it.
+                const double NetHalf = LimbTurn(Samples[Index], Samples[Index + 2]) / (30.0 * Delta);
+                Returning = FMath::Min(Current, Next) - FMath::Max3(Before, ChangeAt(Index + 2), NetHalf);
+            }
+            ReportExcess(Results, Pose, Key, Setting, Middle, Index, Returning >= Remaining,
+                FMath::Max(Remaining, Returning), Setting.Threshold, TEXT("deg"));
+        }
     }
 
     void EvaluateLimbs(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
@@ -135,47 +324,24 @@ namespace JJAnimReviewChecksPrivate
             }
             bUsable = true;
 
+            if (!bDirection)
+            {
+                EvaluateLimbFlips(Results, Pose, Samples, Key, Setting, Limb.Middle);
+                continue;
+            }
+
             for (int32 Index = 0; Index < Count; ++Index)
             {
                 const FLimbSample& Sample = Samples[Index];
-                double Value = 0;
-                if (bDirection)
+                if (Sample.Bend <= 10 || Sample.LocalNormal.IsNearlyZero())
                 {
-                    if (Sample.Bend <= 10 || Sample.LocalNormal.IsNearlyZero())
-                    {
-                        continue;
-                    }
-                    Value = VectorAngle(Sample.LocalNormal, Axis);
-                    if (!(Sample.Bend > 35 && Value > Setting.Threshold)
-                        && !(Value > FMath::Max(Setting.Threshold, 120.0)))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
-                else
+                const double Value = VectorAngle(Sample.LocalNormal, Axis);
+                if (!(Sample.Bend > 35 && Value > Setting.Threshold)
+                    && !(Value > FMath::Max(Setting.Threshold, 120.0)))
                 {
-                    if (Index == 0)
-                    {
-                        continue;
-                    }
-                    const FLimbSample& Prior = Samples[Index - 1];
-                    if (Sample.Bend <= 20 || Prior.Bend <= 20 || Sample.Axis.IsNearlyZero()
-                        || Prior.Axis.IsNearlyZero() || Sample.Pole.IsNearlyZero() || Prior.Pole.IsNearlyZero())
-                    {
-                        continue;
-                    }
-                    const double Delta = Pose.Samples[Index].TimeSeconds - Pose.Samples[Index - 1].TimeSeconds;
-                    const double SourceInterval = static_cast<double>(Pose.RateDenominator) / Pose.RateNumerator;
-                    if (Delta <= 0 || (Index == Pose.Samples.Num() - 1 && Delta < SourceInterval * 0.5))
-                    {
-                        continue;
-                    }
-                    const FQuat Transport = FQuat::FindBetweenNormals(Prior.Axis, Sample.Axis);
-                    Value = VectorAngle(Transport.RotateVector(Prior.Pole), Sample.Pole) / (30.0 * Delta);
-                    if (Value <= Setting.Threshold)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 const int32 Frame = Pose.Samples[Index].SourceFrame;
@@ -383,51 +549,9 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                 }
             }
         }
-        else if (Key == TEXT("pop") || Key == TEXT("root_discontinuity"))
+        else if (Key == TEXT("pop") || Key == TEXT("pop_distance") || Key == TEXT("root_discontinuity"))
         {
-            const int32 Bones = Key == TEXT("pop") ? Pose.BoneNames.Num() : 1;
-            for (int32 B = 0; B < Bones; ++B)
-            {
-                if (Key == TEXT("pop") && JJAnimReviewFindings::IsIgnoredBone(Pose.BoneNames[B], Profile.IgnoredBones))
-                {
-                    continue;
-                }
-                for (int32 I = 2; I < Count; ++I)
-                {
-                    const auto& A = Pose.Samples[I - 2];
-                    const auto& M = Pose.Samples[I - 1];
-                    const auto& Z = Pose.Samples[I];
-                    const double Dt0 = M.TimeSeconds - A.TimeSeconds;
-                    const double Dt1 = Z.TimeSeconds - M.TimeSeconds;
-                    if (Dt0 <= 0 || Dt1 <= 0)
-                    {
-                        continue;
-                    }
-                    const FTransform T0 = Key == TEXT("pop") ? Bone(A, B) : A.RootMotion.ToTransform();
-                    const FTransform T1 = Key == TEXT("pop") ? Bone(M, B) : M.RootMotion.ToTransform();
-                    const FTransform T2 = Key == TEXT("pop") ? Bone(Z, B) : Z.RootMotion.ToTransform();
-                    const FVector Expected = T1.GetTranslation() + (T1.GetTranslation() - T0.GetTranslation()) * (Dt1 / Dt0);
-                    const double PositionJump = FVector::Distance(Expected, T2.GetTranslation());
-                    if (Key == TEXT("pop"))
-                    {
-                        const FQuat Delta = T1.GetRotation() * T0.GetRotation().Inverse();
-                        const FQuat Predicted = FQuat::Slerp(FQuat::Identity, Delta, Dt1 / Dt0) * T1.GetRotation();
-                        Report(Pose.BoneNames[B], Z.SourceFrame, Z.SourceFrame,
-                            Angle(Predicted, T2.GetRotation()), TEXT("deg"));
-                        // Profile pop threshold is angular; translational impulses use root-discontinuity cm threshold.
-                        const FJJReviewCheckSettings* Linear = Profile.Checks.Find(TEXT("root_discontinuity"));
-                        if (Linear && PositionJump > Linear->Threshold)
-                        {
-                            Add(Results, Key, Entry.Value.Severity, Pose.BoneNames[B], Z.SourceFrame, Z.SourceFrame,
-                                PositionJump, Linear->Threshold, TEXT("cm"), TEXT("Linear velocity impulse"));
-                        }
-                    }
-                    else
-                    {
-                        Report(Pose.BoneNames[0], Z.SourceFrame, Z.SourceFrame, PositionJump, TEXT("cm"));
-                    }
-                }
-            }
+            EvaluateVectorPops(Results, Pose, Profile, Context, Key, Entry.Value, Count);
         }
         else if (Key == TEXT("loop_mismatch"))
         {

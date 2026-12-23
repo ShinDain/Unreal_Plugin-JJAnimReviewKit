@@ -168,18 +168,21 @@
 |---|---|---|
 | `foot_sliding` | 접지로 판정된 구간에서 발의 수평 이동 | 2cm |
 | `penetration` | 지정 본이 바닥보다 내려간 깊이 | 1cm |
-| `pop` | 본의 급격한 움직임 변화 | 회전 45deg; 이동 급변은 root 기준도 사용 |
+| `pop` | 주변 움직임 대비 본 회전 튐 | 90deg |
+| `pop_distance` | 주변 움직임 대비 본 위치 튐 | 20cm (팔 40cm) |
 | `joint_limits` | PhysicsAsset 관절 한계의 근사 초과 | 여유 5deg |
-| `root_discontinuity` | 루트 이동의 급변 | 10cm |
+| `root_discontinuity` | 주변 움직임 대비 루트 모션 위치 튐 | 10cm |
 | `loop_mismatch` | 루프의 시작·끝 포즈 차이 | 2cm |
 | `socket_drift` | 지정한 소켓·본 쌍 거리의 변화 | 2cm |
 | `limb_direction` | 팔꿈치·무릎이 꺾이는 방향 | 60deg |
-| `limb_flip` | 팔꿈치·무릎 극 방향의 순간 변화(1/30초 기준) | 24deg |
+| `limb_flip` | 팔꿈치·무릎 극 방향의 순간 뒤집힘 초과분(1/30초 기준) | 40deg |
 | `body_overlap` | 기준 자세보다 깊은 팔다리·몸 도형 겹침 | 3cm |
 
 접지 기본값은 높이 허용 3cm, 수직 속도 10cm/s다. `bGroundFromClip`을 켜면 발 본별 클립 최저 높이를 바닥으로 쓰고, 수평 속도 50cm/s를 넘는 구간(발을 휘두르는 중)은 접지에서 뺀다. 추정 프로필에서는 기본적으로 켜진다.
 
-`joint_limits`는 PhysicsAsset 제약 중 Limited 축만 검사한다(Free·Locked 축 제외). 같은 본·같은 축이 연속 프레임에서 초과하면 한 구간으로 합치고 가장 큰 초과량을 남긴다. 검사별 severity가 failed/warning을 정하며 추정 joint_limits는 warning이다. IgnoredBones 패턴은 pop·loop_mismatch·joint_limits와 새 검사 세 가지 및 테이크 차이에서 사용한다. 새 굽힘 검사 두 가지는 팔꿈치·무릎을 확인하고, body_overlap은 PhysicsAsset 도형의 근사로 옷·무기를 고려하지 않는다. body_overlap 기본 등급은 warning이며 UEFN 마네킹 설정은 failed다. 검사는 앞 10000샘플로 제한되며 해당 시 경고한다. 원본 기준은 본·검사·단위·축별 최대값이므로 원본의 다른 구간에 있던 문제와 비교될 수 있다. 루프 끝점과 내용 식별은 전체 포즈를 사용한다.
+`joint_limits`는 PhysicsAsset 제약 중 Limited 축만 검사한다(Free·Locked 축 제외). 같은 본·같은 축이 연속 프레임에서 초과하면 한 구간으로 합치고 가장 큰 초과량을 남긴다. 검사별 severity가 failed/warning을 정하며 추정 joint_limits는 warning이다. IgnoredBones 패턴은 pop·pop_distance·loop_mismatch·joint_limits와 limb_direction·limb_flip·body_overlap 및 테이크 차이에서 사용한다. 두 굽힘 검사는 팔꿈치·무릎을 확인하고, body_overlap은 PhysicsAsset 도형의 근사로 옷·무기를 고려하지 않는다. body_overlap 기본 등급은 warning이며 UEFN 마네킹 설정은 failed다. 검사는 앞 10000샘플로 제한되며 해당 시 경고한다. 원본 기준은 본·검사·단위·축별 최대값이므로 원본의 다른 구간에 있던 문제와 비교될 수 있다. 루프 끝점과 내용 식별은 전체 포즈를 사용한다.
+
+pop·pop_distance·limb_flip은 임계값 절반 초과에서 경고하고 임계값 초과에서 설정된 등급을 사용한다. 주변보다 갑자기 크게 움직여 그대로 남거나 한 프레임만 튀었다 돌아오는 경우를 검사한다. 팔의 위치 튐 기준은 쇄골을 제외한 upperarm과 자손에 2배다. 의도적으로 빠른 공격 동작은 원본 지정이나 검사별 Skip 이유를 활용한다. `review.md`에서는 같은 부위·검사·등급에 해당하는 가까운 회전 또는 위치 튐을 대표 본과 `외 N개 본`으로 함께 표시한다.
 
 현재 툴바 실행에는 프로필 선택기가 없으므로, 프로필을 지정한 검사는 에디터 콘솔로 실행한다. 주석 탭과 연결하려면 Output 인자는 생략해 기본 경로를 쓴다.
 
@@ -207,6 +210,8 @@ JJAnimReview.Sheet /Game/Anims/Walk.Walk /Game/Review/WalkProfile.WalkProfile
 ```
 
 선택 인자는 `-Profile=<에셋 경로>`, `-Output=<하위 폴더>`, `-Sources="<원본 목록>"`, `-Loop=auto|loop|oneshot`, `-Skip="<검사:이유;검사:이유>"`, `-Notes="<JSON 파일 경로>"` 또는 `-Notes=none`이다. 종료 코드 **0**은 실행 완료·실패 없음(경고는 가능), **1**은 원본에 없거나 원본보다 나빠진 실패 또는 본 없는 실패 있음, **2**는 실행 오류다. 원본이 없으면 모든 실패를 반영한다. AI 확인 요청은 실패 판정에 영향을 주지 않는다. `-Sheet`를 주더라도 commandlet/nullrhi에서는 이미지를 만들지 않는다. 이미지가 필요하면 GUI에서 생성한다.
+
+여러 클립은 `-Asset` 대신 `-Assets="/Game/Anims/Walk.Walk,/Game/Anims/Run.Run"`을 사용한다. `-Profile`과 `-Output`만 함께 지정할 수 있고 클립별 원본·루프·끈 검사는 저장된 설정을 사용한다. 중복 경로나 빈 항목이 있으면 검사하지 않는다. 각 클립의 종료 코드와 전체 합계는 로그에서 확인하며 전체 종료 코드는 가장 큰 값이다.
 
 ## 8. 막혔을 때
 

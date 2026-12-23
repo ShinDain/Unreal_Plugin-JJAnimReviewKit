@@ -37,11 +37,11 @@ FJJReviewProfileSettings::FJJReviewProfileSettings()
     {
         TEXT("foot_sliding"), TEXT("penetration"), TEXT("pop"), TEXT("joint_limits"),
         TEXT("root_discontinuity"), TEXT("loop_mismatch"), TEXT("socket_drift"),
-        TEXT("limb_direction"), TEXT("limb_flip"), TEXT("body_overlap")
+        TEXT("limb_direction"), TEXT("limb_flip"), TEXT("body_overlap"), TEXT("pop_distance")
     };
     const double Thresholds[] =
     {
-        2.0, 1.0, 45.0, 5.0, 10.0, 2.0, 2.0, 60.0, 24.0, 3.0
+        2.0, 1.0, 90.0, 5.0, 10.0, 2.0, 2.0, 60.0, 40.0, 3.0, 20.0
     };
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
     {

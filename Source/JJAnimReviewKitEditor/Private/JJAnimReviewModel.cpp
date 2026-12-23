@@ -207,6 +207,76 @@ namespace JJAnimReviewModelPrivate
         }
         return Line;
     }
+
+    FName PopRegion(const FJJReviewFinding& Finding)
+    {
+        if (Finding.Check != TEXT("pop") && Finding.Check != TEXT("pop_distance"))
+        {
+            return NAME_None;
+        }
+        const FString Bone = Finding.Bone.ToString();
+        for (const TCHAR* Prefix : { TEXT("head"), TEXT("neck"), TEXT("spine"), TEXT("pelvis") })
+        {
+            if (Bone.StartsWith(Prefix))
+            {
+                return TEXT("torso");
+            }
+        }
+        const bool bLeft = Bone.EndsWith(TEXT("_l"));
+        if (!bLeft && !Bone.EndsWith(TEXT("_r")))
+        {
+            return NAME_None;
+        }
+        for (const TCHAR* Prefix : { TEXT("clavicle"), TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand"),
+            TEXT("thumb"), TEXT("index"), TEXT("middle"), TEXT("ring"), TEXT("pinky") })
+        {
+            if (Bone.StartsWith(Prefix))
+            {
+                return bLeft ? FName(TEXT("arm_l")) : FName(TEXT("arm_r"));
+            }
+        }
+        for (const TCHAR* Prefix : { TEXT("thigh"), TEXT("calf"), TEXT("foot"), TEXT("ball") })
+        {
+            if (Bone.StartsWith(Prefix))
+            {
+                return bLeft ? FName(TEXT("leg_l")) : FName(TEXT("leg_r"));
+            }
+        }
+        return NAME_None;
+    }
+
+    TArray<int32> MarkdownGroupSizes(const TArray<FJJReviewFinding>& Sorted)
+    {
+        TArray<int32> Sizes;
+        Sizes.Init(1, Sorted.Num());
+        TArray<FName> Regions;
+        Regions.Reserve(Sorted.Num());
+        for (const FJJReviewFinding& Finding : Sorted)
+        {
+            Regions.Add(PopRegion(Finding));
+        }
+        for (int32 Index = 0; Index < Sorted.Num(); ++Index)
+        {
+            if (Sizes[Index] == 0 || Regions[Index].IsNone())
+            {
+                continue;
+            }
+            const FJJReviewFinding& Peak = Sorted[Index];
+            for (int32 Other = Index + 1; Other < Sorted.Num(); ++Other)
+            {
+                const FJJReviewFinding& Candidate = Sorted[Other];
+                if (Sizes[Other] > 0 && Regions[Index] == Regions[Other]
+                    && Peak.Check == Candidate.Check && Peak.Unit == Candidate.Unit && Peak.Severity == Candidate.Severity
+                    && static_cast<int64>(Peak.PeakStartFrame) <= static_cast<int64>(Candidate.PeakEndFrame) + 1
+                    && static_cast<int64>(Candidate.PeakStartFrame) <= static_cast<int64>(Peak.PeakEndFrame) + 1)
+                {
+                    ++Sizes[Index];
+                    Sizes[Other] = 0;
+                }
+            }
+        }
+        return Sizes;
+    }
 }
 
 bool JJAnimReviewModel::ValidateJsonShape(const TSharedPtr<FJsonObject>& Object, const UStruct* Type, FString& Error)
@@ -1067,19 +1137,36 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
             }
         }
     }
-    for (const FJJReviewFinding& Finding : Active)
+    const TArray<int32> GroupSizes = MarkdownGroupSizes(Active);
+    for (int32 Index = 0; Index < Active.Num(); ++Index)
     {
+        const int32 GroupSize = GroupSizes[Index];
+        if (GroupSize == 0)
+        {
+            continue;
+        }
+        const FJJReviewFinding& Finding = Active[Index];
         Section = Finding.Severity == TEXT("failed") ? Failures : Warnings;
-        if (Shown < 20 && Add(FindingLine(Finding)))
+        FString Line = FindingLine(Finding);
+        if (GroupSize > 1)
+        {
+            Line += FString::Printf(TEXT(" 외 %d개 본"), GroupSize - 1);
+        }
+        if (Shown < 20 && Add(Line))
         {
             ++Shown;
         }
         else
         {
-            ++Remaining.FindOrAdd(Finding.Check);
+            Remaining.FindOrAdd(Finding.Check) += GroupSize;
             if (Shown >= 20)
             {
-                ++Omitted[Section];
+                Omitted[Section] += GroupSize;
+            }
+            else
+            {
+                // Add already counted the rejected line once.
+                Omitted[Section] += GroupSize - 1;
             }
         }
     }

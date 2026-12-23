@@ -11,6 +11,7 @@
 #include "AnimationBlueprintLibrary.h"
 #include "Misc/PackageName.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/UObjectGlobals.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -279,6 +280,13 @@ namespace JJAnimReviewEngineCompat
         }
         ObjectPath = SoftPath.ToString();
         return true;
+    }
+
+    void CollectBetweenReviews()
+    {
+        // A58: Run has returned and released its local references and store lock.
+        check(IsInGameThread());
+        CollectGarbage(RF_NoFlags, true);
     }
 
     UAnimSequence* LoadAnimation(const FString& ObjectPath, FString& Error)

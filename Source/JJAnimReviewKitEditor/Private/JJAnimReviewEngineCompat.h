@@ -45,6 +45,7 @@ namespace JJAnimReviewEngineCompat
     bool BuildVertexColors(USkeletalMesh* Mesh, const TMap<FName, FJJReviewBoneColor>& Colors,
         TMap<int32, TArray<FLinearColor>>& LODColors, FString& Reason, bool* bNoTargets = nullptr);
     bool NormalizeAssetPath(const FString& Input, FString& ObjectPath, FString& Error);
+    void CollectBetweenReviews();
     UAnimSequence* LoadAnimation(const FString& ObjectPath, FString& Error);
     bool ResolveProfile(UAnimSequence* Animation, const FString& ProfilePath,
         FJJReviewProfileSettings& Settings, bool& bEstimated, FString& Error, FString* ResolvedProfile = nullptr);

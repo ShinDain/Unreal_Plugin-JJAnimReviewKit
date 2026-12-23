@@ -2,7 +2,7 @@
 
 UE 5.8 / Win64 Editor 전용 AnimSequence 및 AnimMontage 경계 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-23 R12 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R12의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R13의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청·튐 초과분·Markdown 지적 묶기·여러 클립 검사를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
@@ -99,7 +99,9 @@ targets.json v2는 Partners와 DistanceRules, 육면체의 partner 기준을 가
 
 포즈는 source-frame 기반이며 component transform과 Raw root의 0초 대비 상대 root motion을 사용한다. JSON은 Euler 기반 DTO/schema v2를 사용하지만 내용 ID는 반올림한 quaternion 부호를 정규화하는 `pose_md5_v2` 정책이다. schema 번호와 해시 버전은 별개다.
 
-검사는 foot_sliding·penetration·pop·joint_limits·root_discontinuity·loop_mismatch·socket_drift·limb_direction·limb_flip·body_overlap 열 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). 다른 검사는 직전 결과와만 병합한다. EngineCompat가 기준 자세의 팔다리 축과 PhysicsAsset의 캡슐 근사 도형·기준 겹침을 순수 CheckContext에 채운다. Evaluate는 현재·원본·직전 포즈에 같은 컨텍스트를 사용하며 limb_direction 및 limb_flip 지적을 가운데 본으로, body_overlap 지적을 본 쌍별 with= 메시지로 묶는다.
+검사는 foot_sliding·penetration·pop·pop_distance·joint_limits·root_discontinuity·loop_mismatch·socket_drift·limb_direction·limb_flip·body_overlap 열한 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). pop·pop_distance·root_discontinuity·limb_flip은 남는 튐의 두 샘플 또는 돌아오는 튐의 한 샘플 범위를 보존한다. 나머지 검사는 직전 결과와만 병합한다. EngineCompat가 기준 자세의 팔다리 축과 PhysicsAsset의 캡슐 근사 도형·기준 겹침을 순수 CheckContext에 채운다. Evaluate는 현재·원본·직전 포즈에 같은 컨텍스트를 사용하며 limb_direction 및 limb_flip 지적을 가운데 본으로, body_overlap 지적을 본 쌍별 with= 메시지로 묶는다.
+
+pop·pop_distance·root_discontinuity는 공통 벡터 초과분 계산을 사용한다. 위치와 회전 변화를 원본 프레임 분량으로 환산하며, pop_distance는 Pose의 부모 인덱스와 Context의 팔 Upper 본을 통해 자손까지 기준을 2배로 적용한다. limb_flip은 1/30초 기준의 스칼라 변화량과 두 구간 순변화를 비교한다. Markdown은 정렬된 지적 중 pop·pop_distance만 이름 기반 부위와 대표 지적의 최대값 프레임 범위로 묶고 모든 합계는 원래 지적 수를 유지한다. 커맨드렛의 -Assets는 인자 전체를 먼저 검증하고 Run을 순차 호출하며, 각 호출 종료 후 다음 클립 전 EngineCompat에서 가비지 컬렉션을 수행한다(A58).
 
 테이크 차이는 시간 대응 component-space 포즈를 사용하고 root motion도 포함한다. 작은 차이 0.1cm / 0.5deg는 무시하며 JSON은 상위 10개 본과 최대 50개 구간을 보존하고 md는 구간 3개를 표시한다. 본 이름·순서·부모가 다르면 비교를 생략한다. 원본의 샘플링 속도가 다르면 pop의 프레임 간격 영향을 경고한다. R5 이전 폴더와 0 채움 take는 열거하지 않으며 보존·이전·삭제하지 않는다.
 

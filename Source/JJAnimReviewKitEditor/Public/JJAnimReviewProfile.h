@@ -72,7 +72,8 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
     bool bGroundFromClip = false;
 
     // Stable keys: foot_sliding, penetration, pop, joint_limits,
-    // root_discontinuity, loop_mismatch, socket_drift. Units in PORTING.md.
+    // root_discontinuity, loop_mismatch, socket_drift, limb_direction, limb_flip,
+    // body_overlap, pop_distance. Units in PORTING.md.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
     TMap<FName, FJJReviewCheckSettings> Checks;
 

@@ -18,6 +18,14 @@
 
 6. 몽타주를 만들거나 구간을 바꿨다면 마지막에 몽타주 경계 검사를 한 번 실행한다.
 
+여러 클립을 검사할 때는 한 번에 실행할 수 있다.
+
+```text
+UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Assets="/Game/Anims/Walk.Walk,/Game/Anims/Run.Run" -nullrhi -unattended -nosplash
+```
+
+`-Profile`과 `-Output`은 모든 클립에 공통으로 적용한다. 원본·루프·끈 검사는 각 클립에 저장된 `clip.json` 값을 사용한다. `-Asset`, `-Sources`, `-Loop`, `-Skip`, `-Notes`, `-Sheet`를 함께 주거나 빈 항목·중복 경로가 있으면 실행 전에 종료 코드 2를 반환한다. 목록 순서대로 검사하고 한 클립이 오류여도 계속 진행한다. 클립별 경로·종료 코드·결과 폴더 또는 오류와 전체 합계가 로그에 남는다. 전체 종료 코드는 가장 큰 값(2 > 1 > 0)이다.
+
 ## 사용자 확인 요청 남기기
 
 - 검사 수치로 판정할 수 없고 사용자의 눈이 필요한 자세·타이밍, 두 요구가 충돌해 한쪽을 선택한 곳, 자신 없는 연결 구간에 남긴다. 작업 보고, 검사로 판정 가능한 문제, 스스로 고칠 수 있는 문제에는 남기지 않는다. 클립마다 보통 3개 이하로 한다.
@@ -46,24 +54,27 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 - 탭에서 사용자가 답변을 저장하면 `review.md`의 이번 지적 또는 이전 지적에 "사용자 답변"으로 나온다. 사용자 주석과 같은 지시로 반영한다. "사용자 확인 대기"는 답을 기다리는 상태다. "사용자가 확인함"은 승인이므로 그 부분을 바꾸거나 다시 묻지 않는다. 확인된 요청은 새 테이크에 넘어오지 않으므로 새로 묻기 전에 이전 테이크의 `review.json`에서 `author: "ai"`인 주석을 확인한다.
 - AI는 자기 주석을 해결 처리하거나 reply를 쓰지 않는다.
 
-## 검사 10종 (기본 임계값, 프로필로 변경)
+## 검사 11종 (기본 임계값, 프로필로 변경)
 
 | id | 내용 | 기본 |
 |---|---|---|
 | `foot_sliding` | 바닥 기준 높이 차이 3cm 이하·수직 속도 10cm/s 이하인 접지 발의 수평 이동 | 2 cm |
 | `penetration` | 관통 검사 본이 바닥 − 허용치보다 낮음 | 1 cm |
-| `pop` | 직전 속도로 예측한 포즈와 실제 포즈의 차이(각도와 이동) | 45 deg, 10 cm |
+| `pop` | 앞뒤 구간의 움직임을 고려한 본 회전 튐 초과분 | 90 deg |
+| `pop_distance` | 앞뒤 구간의 움직임을 고려한 본 위치 튐 초과분 | 20 cm (팔 40 cm) |
 | `joint_limits` | PhysicsAsset 제약 각도 초과(있을 때만, swing/twist 근사) | 5 deg 여유 |
-| `root_discontinuity` | 프레임 간 루트 이동 급변 | 10 cm |
+| `root_discontinuity` | 앞뒤 구간의 움직임을 고려한 루트 모션 위치 튐 초과분 | 10 cm |
 | `loop_mismatch` | 루프 에셋의 처음·끝 포즈 차이 | 2 cm |
 | `socket_drift` | 프로필에 지정한 소켓·본 쌍의 거리 변화 | 2 cm |
 | `limb_direction` | 팔꿈치·무릎의 로컬 굽힘 법선이 관절 축에서 벗어난 각도 | 60 deg (failed) |
-| `limb_flip` | 앞 축을 뒤 축에 맞춘 뒤 측정한 극 방향의 변화량(1/30초 기준) | 24 deg (failed) |
+| `limb_flip` | 앞뒤 구간과 순변화를 고려한 팔꿈치·무릎 극 방향의 순간 뒤집힘(1/30초 기준) | 40 deg (failed) |
 | `body_overlap` | 지정한 팔다리와 몸 도형의 겹침에서 기준 자세 겹침을 뺀 깊이 | 3 cm (warning, UEFN 마네킹 failed) |
 
 - 설정 우선순위는 `-Profile` DataAsset → 스켈레톤별 JSON → 본 이름 추정이다. 추정 결과에는 경고가 붙고 오탐일 수 있다. DataAsset 프로필은 직접 만들거나 저장하지 않는다. AI는 아래 설정 JSON을 작성할 수 있다.
 - `joint_limits`는 PhysicsAsset 제약을 swing/twist로 근사하며 Free·Locked 축은 제외한다. 검사별 `severity`가 failed 또는 warning을 정한다. 추정 프로필의 joint_limits 기본값은 warning이다. 메시지의 axis·angle·limit·motion을 확인한다.
 - limb_direction은 기준 자세 굽힘이 2도 이상인 팔다리의 가장 가까운 로컬 좌표축을 사용한다. 기준 굽힘이 15도 미만이면 클립에서 10도 넘게 굽힌 샘플로 부호를 정한다. 굽힘 35도 초과에서 임계 각도를 넘거나, 굽힘 10도 초과에서 임계값과 120도 중 큰 각도를 넘으면 지적한다. limb_flip은 양 샘플 굽힘이 20도 초과일 때 검사한다.
+- pop·pop_distance·root_discontinuity는 한 구간만 크게 움직여 그대로 남는 튐과 한 프레임만 벗어났다가 돌아오는 튐의 초과분을 측정한다. 회전은 짧은 쪽 회전 벡터를 사용하고 위치·회전 모두 원본 한 프레임 분량으로 환산한다. limb_flip도 앞뒤 변화량과 두 구간의 순변화를 비교하며 1/30초 기준을 유지한다. 원본 간격 절반 미만인 마지막 샘플 간격은 제외한다.
+- pop, pop_distance, limb_flip은 임계값의 절반 초과에서 warning, 임계값 초과에서 설정된 severity를 사용한다. pop_distance의 팔 기준은 찾은 upperarm과 모든 자손에 2배로 적용하며 쇄골은 기본 기준을 사용한다. root_discontinuity는 경고 단계를 추가하지 않는다.
 - 두 굽힘 검사는 upperarm/lowerarm/hand, thigh/calf/foot의 _l/_r 이름을 사용한다. 손목·발목·목의 꺾임은 보지 않는다. body_overlap은 PhysicsAsset의 캡슐·구·상자를 근사하여 팔/다리와 지정 몸 본의 쌍을 확인한다. 보고의 with=는 상대 본이다. 옷·무기는 고려하지 않는다. 일부러 몸에 손을 대는 동작이라면 먼저 -Sources를 지정하고 필요하면 -Skip="body_overlap:의도된 접촉"으로 이유를 남긴다. 사용할 본·축·도형 쌍이 없으면 생략한다.
 - `bGroundFromClip`이 true이면 발 본별 클립 최저 Z와 수평 속도 상한 `EstimatedContactMaxHorizontalSpeedCmPerSecond`(기본 50cm/s)을 접지에 적용한다. 추정 프로필은 true다. false이면 설정된 바닥 높이와 수직 속도 기준을 쓴다.
 - 검사는 앞 10000 샘플까지만 계산한다(경고로 표시). 내용 식별과 루프 끝점은 전체 포즈를 쓴다.
@@ -95,14 +106,17 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 }
 ```
 
-설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·loop_mismatch·joint_limits의 자식 본·limb_direction과 limb_flip의 가운데 본·body_overlap의 양쪽 본·테이크 차이에서 일치하는 본을 제외한다. 직접 지정한 발·관통·소켓 쌍은 검사한다.
+설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·pop_distance·loop_mismatch·joint_limits의 자식 본·limb_direction과 limb_flip의 가운데 본·body_overlap의 양쪽 본·테이크 차이에서 일치하는 본을 제외한다. 직접 지정한 발·관통·소켓 쌍은 검사한다. `-Skip="pop:이유"`는 회전 검사만 끄며 위치 검사는 `pop_distance`로 따로 지정한다.
 
 ## 실패 판정과 알려진 한계
 
 - 본이 있는 검사 지적을 (검사, 본, 단위, 축)으로 묶고 최대값을 비교한다. 원본들 중 최대값보다 10% 초과이고 동시에 0.5cm 또는 3deg 초과인 경우, 또는 원본에 없던 지적을 실패/경고에 반영한다. 본 이름 없는 실패·경고도 반영된다. 원본에 있던 지적은 합계로 접는다. 유효한 원본이 없으면 모든 지적을 반영한다.
 - 직전 테이크 역시 현재 설정으로 다시 검사하므로 새로·나빠짐·나아짐·그대로·사라짐을 확인할 수 있다. 기존 실패가 그대로이면 계속 실패다. 최초 지적 테이크도 남긴다.
 - 본·검사·단위·축별 최대값을 비교하므로 사용하지 않은 원본 구간의 문제도 기준이 된다. 다른 프레임에 생긴 문제도 그 최대값보다 나쁘지 않으면 접힌다. 원본이 임계값 바로 아래라면 작은 악화도 새 실패가 될 수 있다.
-- pop은 샘플 프레임 간격의 영향을 받는다. 원본과 샘플링 속도가 다르면 review.md에 경고한다. 읽지 못한 원본 또는 본 이름·순서·부모 구성이 다른 원본은 비교에서 제외한다. 루프 원본만 루프 검사 기준에 사용한다.
+- pop·pop_distance·root_discontinuity는 원본 프레임당 초과분을 사용하므로 30fps와 60fps에 같은 임계값을 적용한다. 샘플링 속도가 다른 원본과 지적을 비교할 때는 review.md의 경고에 주의한다. 읽지 못한 원본 또는 본 이름·순서·부모 구성이 다른 원본은 비교에서 제외한다. 루프 원본만 루프 검사 기준에 사용한다.
+- 타격처럼 팔을 한 프레임에 확 뻗는 연출은 기성 클립에서도 실패할 수 있다. 의도된 동작이면 `-Sources`로 원본을 주거나 `-Skip`에 검사별 이유를 적는다.
+- 위치 튐의 기본 기준은 몸·다리 20cm 초과에서 실패, 10cm 초과에서 경고이며 팔은 각각 40cm와 20cm다. 주변이 빠르게 움직이는 순간에는 그 움직임만큼 더 큰 튐이 있어야 검출된다.
+- 프로젝트의 기본 목표 프레임이 30fps이면 60fps로 만든 AnimSequence의 프레임 수를 짝수로 맞춘다. 홀수 프레임의 저장 에셋을 여는 순간 에디터가 assert로 종료된 사례가 있었다(2026-12-23).
 
 ## 테이크와 주석 규칙
 
@@ -129,7 +143,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 - 편집 뒤 재생성 전 주석 저장은 거부된다. 포즈·Notify 시작 시각은 take 식별에 포함되고, 커브·Notify 이름 자체는 포함하지 않는다. 일반 순서는 리뷰 묶음 생성 → 탭 새로고침 → 주석이다.
 
 - `review.md`(최대 6000 UTF-8 바이트)만으로 판단할 수 있으면 다른 파일을 열지 않는다.
-- 고칠 것은 본 없는 실패를 먼저 표시하고, 이어서 대상 검사 실패(`box_contact`, `box_inside`, `partner_distance`), 새 검사 실패(limb_direction, limb_flip, body_overlap), 나머지 실패, 새 검사 경고, 나머지 경고 순서로 최대 20줄까지 표시한다. 각 그룹 안에서는 임계값 대비 비율이 큰 순서다. 주석은 문장을 자르지 않으며 예산을 넘는 항목을 생략하고 다음 항목을 시도한다. 생략 수와 전체 결과는 JSON으로 확인한다. 통과 합계 옆에 skipped 검사 이름·개수를 표시한다.
+- 고칠 것은 본 없는 실패를 먼저 표시하고, 이어서 대상 검사 실패(`box_contact`, `box_inside`, `partner_distance`), R11 검사 실패(limb_direction, limb_flip, body_overlap), 나머지 실패, R11 검사 경고, 나머지 경고 순서로 최대 20줄까지 표시한다. 각 그룹 안에서는 임계값 대비 비율이 큰 순서다. pop과 pop_distance의 같은 검사·단위·등급·부위 지적은 대표 본의 최대값 프레임 범위와 겹치거나 1프레임 이내면 한 줄에 `외 N개 본`으로 묶는다. 결과·남은 지적·생략 수는 묶기 전 지적 개수이며 JSON에서 개별 본을 확인할 수 있다. 주석은 문장을 자르지 않으며 예산을 넘는 항목을 생략하고 다음 항목을 시도한다. 통과 합계 옆에 skipped 검사 이름·개수를 표시한다.
 - 이미지(`sheet.png`)는 **사용자가 연기·느낌 판단을 요청했을 때만** 연다. 기계적 오류는 숫자로 판단한다.
 - 커맨드렛에서 `-Sheet`를 주면 시트를 건너뛰고 이유가 경고에 남는다. 시트가 필요한 경우 AI는 창 없는 에디터로 시트를 만들 수 있다(2026-12-23 Claude 확인). 사용자 에디터가 열려 있으면 실행 전에 알린다.
 
