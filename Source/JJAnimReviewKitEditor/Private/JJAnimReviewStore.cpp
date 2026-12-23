@@ -461,7 +461,7 @@ void FJJAnimReviewStore::ReadAnnotationFrames(const FJJReviewBundle& Bundle, TMa
     Required.Add(Bundle.Take);
     for (const auto& Note : Bundle.Annotations)
     {
-        if (Note.Status == TEXT("open") && Note.AuthoredTake != Bundle.Take)
+        if ((Note.Status == TEXT("open") || Note.Author == TEXT("ai")) && Note.AuthoredTake != Bundle.Take)
         {
             Required.Add(Note.AuthoredTake);
         }

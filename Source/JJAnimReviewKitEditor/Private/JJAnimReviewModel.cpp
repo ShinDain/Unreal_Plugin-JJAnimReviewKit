@@ -245,7 +245,7 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     const bool bBundle = Type == FJJReviewBundle::StaticStruct();
     const bool bTargets = Type == FJJReviewTargets::StaticStruct();
     const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct() || Type == FJJReviewBrief::StaticStruct();
-    const int32 ExpectedVersion = bBundle ? 3 : (bIndependent ? 1 : 2);
+    const int32 ExpectedVersion = bBundle ? 4 : (bIndependent ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
     {
@@ -279,6 +279,28 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
         Object->SetArrayField(TEXT("partners"), TArray<TSharedPtr<FJsonValue>>());
         Object->SetArrayField(TEXT("distanceRules"), TArray<TSharedPtr<FJsonValue>>());
         Object->SetNumberField(TEXT("schemaVersion"), 2);
+        return true;
+    }
+    if (bBundle && Version->AsNumber() == 3)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Annotations = nullptr;
+        if (!Object->TryGetArrayField(TEXT("annotations"), Annotations))
+        {
+            Error = TEXT("Missing or invalid v3 annotations");
+            return false;
+        }
+        for (const auto& Annotation : *Annotations)
+        {
+            if (Annotation->Type != EJson::Object || Annotation->AsObject()->HasField(TEXT("author"))
+                || Annotation->AsObject()->HasField(TEXT("reply")))
+            {
+                Error = TEXT("Invalid v3 annotation or unexpected v4 fields");
+                return false;
+            }
+            Annotation->AsObject()->SetStringField(TEXT("author"), TEXT(""));
+            Annotation->AsObject()->SetStringField(TEXT("reply"), TEXT(""));
+        }
+        Object->SetNumberField(TEXT("schemaVersion"), 4);
         return true;
     }
     if (!bBundle || Version->AsNumber() != 2)
@@ -346,7 +368,7 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     Object->SetArrayField(TEXT("checks"), Remaining);
     Object->SetArrayField(TEXT("takeDifferences"), Differences);
     Object->SetNumberField(TEXT("schemaVersion"), 3);
-    return true;
+    return PrepareJson(Object, Type, Error);
 }
 
 bool JJAnimReviewModel::ProfileFromJson(const FString& Json, const FString& Skeleton,
@@ -587,7 +609,7 @@ bool JJAnimReviewModel::ComputeContentId(const FJJReviewPoseData& Pose, FString&
 
 bool JJAnimReviewModel::ValidateBundle(const FJJReviewBundle& Bundle, FString& Error)
 {
-    if (Bundle.SchemaVersion != 3 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
+    if (Bundle.SchemaVersion != 4 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
         || Bundle.Take != FString::Printf(TEXT("take_%d"), Bundle.TakeNumber)
         || (!Bundle.ContentId.StartsWith(TEXT("pose_md5_v1:"))
             && !Bundle.ContentId.StartsWith(TEXT("pose_md5_v2:"))))
@@ -606,6 +628,12 @@ bool JJAnimReviewModel::ValidateBundle(const FJJReviewBundle& Bundle, FString& E
             return false;
         }
         Ids.Add(Annotation.AnnotationId);
+        if ((!Annotation.Author.IsEmpty() && !Annotation.Author.Equals(TEXT("ai"), ESearchCase::CaseSensitive))
+            || (Annotation.Author.IsEmpty() && !Annotation.Reply.IsEmpty()))
+        {
+            Error = TEXT("Invalid annotation author/reply: ") + Annotation.AnnotationId;
+            return false;
+        }
         if (!JJAnimReviewNotes::ValidateRange(Annotation, MAX_int32, Error))
         {
             return false;
@@ -1073,7 +1101,7 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
         for (const FJJReviewAnnotation& Annotation : Bundle.Annotations)
         {
             const bool bOld = Annotation.AuthoredContentId != Bundle.ContentId || Annotation.AuthoredTake != Bundle.Take;
-            if (Annotation.Status != TEXT("open") || bOld != bPrevious)
+            if (Annotation.Status != TEXT("open") || bOld != bPrevious || JJAnimReviewNotes::IsPendingAI(Annotation))
             {
                 continue;
             }
@@ -1112,6 +1140,31 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     }
 
     Section = Other;
+    for (bool bPending : {true, false})
+    {
+        PendingHeader = bPending ? TEXT("## 사용자 확인 대기 (답을 기다리는 중, 고치지 않는다)\n")
+            : TEXT("## 사용자가 확인함\n");
+        for (const FJJReviewAnnotation& Annotation : Bundle.Annotations)
+        {
+            const bool bMatches = bPending ? JJAnimReviewNotes::IsPendingAI(Annotation)
+                : Annotation.Author == TEXT("ai") && Annotation.Status == TEXT("resolved");
+            if (!bMatches)
+            {
+                continue;
+            }
+            FString Note = TEXT("- ") + JJAnimReviewNotes::AnnotationLine(Annotation, MAX_int32);
+            if (Annotation.AuthoredContentId != Bundle.ContentId || Annotation.AuthoredTake != Bundle.Take)
+            {
+                Note += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Annotation, Bundle.Take, Context.LastFrames);
+            }
+            for (const FString& Image : Annotation.Images)
+            {
+                Note += TEXT("\n  image (asset directory): ") + Image;
+            }
+            Add(Note);
+        }
+        PendingHeader.Reset();
+    }
     if (InSource > 0)
     {
         Add(FString::Printf(TEXT("원본에도 있음: %d (%s)"), InSource, *CountByCheck(InSourceCounts)));

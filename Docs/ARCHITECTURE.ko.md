@@ -1,8 +1,8 @@
 # JJAnimReviewKit 구현과 구조
 
-UE 5.8 / Win64 Editor 전용 AnimSequence 및 AnimMontage 경계 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-23 R11 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
+UE 5.8 / Win64 Editor 전용 AnimSequence 및 AnimMontage 경계 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-23 R12 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R11의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R12의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청을 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
@@ -66,6 +66,14 @@ Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한
 
 입력 위젯은 PNG 바이트나 원본 파일 경로를 메모리에 보관한다. 주석 저장은 Apply가 결정한 AnnotationId로 이미지를 가져오고, 모든 이미지 저장이 성공한 경우에만 리뷰 transaction을 시작한다. 탭은 성공한 내용 편집 후 입력을 비우며 새로고침이나 행 상태 변경에서는 입력을 유지한다. 읽기 오류 중 선택 ID를 보존하며 방향 글 비교는 CRLF를 LF로 정규화한다. 외부 방향 변경과 입력 충돌을 안내한다. 포즈 지시 텍스트의 사람이 작성한 부분과 서명된 부모 공간 수치는 순수 Notes 함수에서 나눈다.
 
+### AI 확인 요청 (R12)
+
+영속 원본은 기존 review.json의 Annotations다. Author는 빈 문자열(사용자) 또는 ai, Reply는 사용자 답변이다. Notes::IsPendingAI는 author=ai, open, 빈 Reply·Images를 검사한다. AI의 열린 주석에 답변 또는 이미지가 있으면 답변됨이고 resolved이면 확인됨이다. 별도 상태 필드나 enum은 없다.
+
+커맨드렛 -Notes는 Request.Notes로 전달한다. Service가 파일을 읽고 Notes::ParseAINotes가 형식과 중복을 검증한다. 포즈 샘플 이후 ValidateAINotes가 구간·본을 확인하고 저장소를 연다. SelectTake 이후 ApplyAINotes가 질문의 구간·본 집합·문장을 대조하여 기존 요청을 재사용하고 누락된 대기만 제거한다. 새 질문에는 현재 take/content와 새 ID를 부여한다. 인자 생략은 기존 목록 유지, none은 대기 삭제다. 모든 검증·적용 계산은 파일 및 UObject 없이 호출 가능하다.
+
+Editing::Apply의 reply는 Reply·Images만 편집하며 Service가 새 이미지를 가져온 뒤 open으로 설정한다. 답변 글이 변경된 경우에도 open으로 설정한다. 기존 이미지 해제와 변경 없는 저장은 상태를 유지한다. 범위가 벗어난 AI 주석도 답변할 수 있다. 탭은 대기 행을 먼저 표시하며 원래 배열 순서를 유지한다. 답변 저장 성공 뒤 선택·글은 유지하고 첨부 예정 이미지만 비운다. 요약은 답변됨을 기존 지적에, 대기·확인됨을 별도 제목에 표시한다. 확인됨은 다음 take에 이월하지 않으며 CheckStatus는 검사로 결정한다.
+
 ## 상호작용 대상
 
 에셋별 `targets.json`을 Store가 잠금 아래 읽고 검증한다. 엔진 어댑터가 본 이름과 로컬 변환으로 기준을 해석한 뒤 순수 Targets가 현재 포즈 및 직전 포즈의 검사 결과를 계산한다. 원본 포즈에는 세 대상 검사(box_contact, box_inside, partner_distance)를 적용하지 않는다. Findings는 메시지의 target 식별자로 개별 조건을 묶는다. Store는 리뷰 저장 후 take의 사본을 교체하며 주석 수정의 Markdown은 해당 사본을 읽는다.
@@ -77,10 +85,10 @@ targets.json v2는 Partners와 DistanceRules, 육면체의 partner 기준을 가
 ## 리뷰 생성 흐름
 
 1. 경로를 정규화하고 Output이 `Saved/JJAnimReview/` 내부인지 검사한다.
-2. 에셋별 저장소 잠금을 확보한다. AnimMontage이면 Profile·Output만 허용하고 몽타주 경계 경로로 분기한다. 그 외에는 clip.json을 확인한다. AnimSequence를 로드한 뒤 요청된 원본·Loop·Skip 변경을 검증하고 기존 take를 복구·읽는다.
+2. AnimMontage이면 Profile·Output만 허용하고 에셋별 저장소 잠금을 확보해 몽타주 경계 경로로 분기한다. AnimSequence이면 선택적인 Notes 파일의 형식을 검증하고 애니메이션을 로드한다.
 3. 프로필을 명시 DataAsset → 스켈레톤 JSON → 본 이름 추정 순으로 로드한다. 손상된 설정은 실행 오류다.
-4. 소스 프레임 시각에서 CPU 포즈를 샘플링하고 `pose_md5_v2` 내용 ID를 계산한다.
-5. 최신 내용이 같으면 최신 take 갱신, 달라지면 새 take 생성과 열린 주석 이월을 선택한다.
+4. 소스 프레임 시각에서 CPU 포즈를 샘플링하고 `pose_md5_v2` 내용 ID를 계산한다. Notes 구간·본 검증 후 에셋별 저장소 잠금을 확보하고 clip.json·targets.json을 읽는다. 원본·Loop·Skip 변경을 검증하고 기존 take를 복구·읽는다.
+5. 최신 내용이 같으면 최신 take 갱신, 달라지면 새 take 생성과 열린 주석 이월을 선택한다. Notes 인자가 있으면 선택된 take의 AI 확인 요청 목록을 적용한다.
 6. 현재 설정·Context로 현재, 유효한 원본들, 직전 테이크 포즈를 각각 검사한다. Findings가 검사·본·단위·축별 지적을 묶어 원본 최대값/직전값과 비교한다. 원본에 없거나 10% 및 0.5cm/3deg를 모두 초과해 악화된 지적과 본 없는 결과를 CheckStatus에 반영한다. 같은 테이크 재검사는 기존 직전 테이크를 비교한다. 포즈 차이는 독립 TakeDifferences/PoseDifferences에 보관한다.
 7. clip.json을 잠금 아래 스테이징 후 교체하고 리뷰·포즈를 저장한다. capture 요청이면 sheet 생성 후 이미지 경로 또는 경고를 반영해 다시 저장한다.
 8. 보존 정책을 적용하고 경로·경고·종료 코드를 반환한다.
@@ -111,7 +119,7 @@ Persona extender가 AnimSequence 에디터마다 버튼을 추가한다. 툴바�
 
 ## 저장·복구·보존
 
-R8은 R5의 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로를 유지하며 review v3, pose v2, clip v1을 사용한다. 해시는 lowercase object path UTF-8의 MD5 앞 6자리이며 이름 대소문자는 유지한다. Model의 `PrepareJson`은 v2 리뷰에 추가된 필드만 채우고 take_difference를 이동하여 메모리 v3로 올린다. 나머지 필드 검증은 strict이며 현재 저장은 v3만 허용한다. 사용자가 다시 저장하는 테이크만 변환된다. 다른 asset 경로가 든 review.json·clip.json은 충돌 오류로 거부한다. 손상된 transaction은 asset을 대조한 `.previous`로만 복구한다.
+R12는 R5의 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로를 유지하며 review v4, pose v2, clip v1을 사용한다. 해시는 lowercase object path UTF-8의 MD5 앞 6자리이며 이름 대소문자는 유지한다. Model의 `PrepareJson`은 v2 리뷰에 추가된 필드만 채우고 take_difference를 이동하여 메모리 v3로 올린 뒤 v3의 주석에 빈 author와 reply를 채워 v4로 변환한다. 구버전에 이미 v4 필드가 있으면 거부한다. 나머지 필드 검증은 strict이며 현재 저장은 v4만 허용한다. 다시 저장하는 테이크만 변환된다. 다른 asset 경로가 든 review.json·clip.json은 충돌 오류로 거부한다. 손상된 transaction은 asset을 대조한 `.previous`로만 복구한다.
 
 `JJAnimReviewNotes.*`는 구간 검증, 주석 대상·범례·줄, 템플릿/사용자 그룹 병합, 그룹 JSON, 미참조 이미지 폴더 계산을 맡는다. 모두 합성 본·부모·주석·take 배열만으로 호출할 수 있다. `Frame`은 시작이며 `EndFrame=INDEX_NONE`은 단일 프레임을 뜻한다. 그룹 주석은 GroupName과 Bones 사본을 보존하며 단일 Bone 필드도 유지한다. 같은 그룹 이름의 사본이 여러 개면 md 범례는 합집합이고 원본 주석별 사본은 JSON에 남는다.
 

@@ -60,6 +60,32 @@ bool JJAnimReviewEditing::Apply(FJJReviewBundle& Bundle, FJJReviewAnnotation Ann
         Bundle.Annotations[Index].Status = Operation == TEXT("resolve") ? TEXT("resolved") : TEXT("open");
         return true;
     }
+    if (Operation == TEXT("reply"))
+    {
+        auto& Existing = Bundle.Annotations[Index];
+        if (Existing.Author != TEXT("ai"))
+        {
+            Error = TEXT("Only AI annotations accept replies.");
+            return false;
+        }
+        const bool bNewReply = !Existing.Reply.Equals(Annotation.Reply, ESearchCase::CaseSensitive);
+        const bool bNewImage = Annotation.Images.ContainsByPredicate([&](const FString& Image)
+        {
+            return !Existing.Images.Contains(Image);
+        });
+        Existing.Reply = MoveTemp(Annotation.Reply);
+        Existing.Images = MoveTemp(Annotation.Images);
+        if (bNewReply || bNewImage)
+        {
+            Existing.Status = TEXT("open");
+        }
+        return JJAnimReviewModel::ValidateBundle(Bundle, Error);
+    }
+    if (Operation == TEXT("update") && Bundle.Annotations[Index].Author == TEXT("ai"))
+    {
+        Error = TEXT("AI annotations can only be replied to, resolved, reopened or deleted.");
+        return false;
+    }
     if (Operation != TEXT("add") && Operation != TEXT("update"))
     {
         Error = TEXT("Unsupported annotation operation");

@@ -98,6 +98,10 @@ namespace JJAnimReviewNotes
     FLinearColor VertexColor(const TArray<FJJReviewVertexInfluence>& Influences,
         const TMap<FName, FJJReviewBoneColor>& Colors);
     int32 EndFrame(const FJJReviewAnnotation& Note);
+    bool IsPendingAI(const FJJReviewAnnotation& Note);
+    bool ParseAINotes(const FString& Json, TArray<FJJReviewAnnotation>& Notes, FString& Error);
+    bool ValidateAINotes(const TArray<FJJReviewAnnotation>& Notes, const FJJReviewPoseData& Pose, FString& Error);
+    void ApplyAINotes(FJJReviewBundle& Bundle, const TArray<FJJReviewAnnotation>& Notes);
     bool ValidateRange(const FJJReviewAnnotation& Note, int32 LastFrame, FString& Error);
     bool IsSafeImagePath(const FString& Path);
     TArray<FName> Targets(const FJJReviewAnnotation& Note);

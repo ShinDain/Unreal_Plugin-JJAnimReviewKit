@@ -183,6 +183,18 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     [
                         BuildBrief()
                     ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        SNew(STextBlock)
+                        .Text_Lambda([this]()
+                        {
+                            return FText::FromString(FString::Printf(TEXT("AI 확인 요청 %d개"), PendingNoteCount));
+                        })
+                        .Visibility_Lambda([this]()
+                        {
+                            return PendingNoteCount > 0 ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                    ]
                     // SScrollBox sizes and scrolls by desired heights, so the list asks for 160 and still fills any spare room.
                     + SScrollBox::Slot().FillSize(1)
                     [
@@ -220,9 +232,12 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                         ]
                         + SHorizontalBox::Slot().AutoWidth()
                         [
-                            SNew(SButton).Text(FText::FromString(TEXT("선택 주석 수정"))).OnClicked_Lambda([this]()
+                            SNew(SButton).Text_Lambda([this]()
                             {
-                                Write(TEXT("update"), false);
+                                return FText::FromString(Selected.Author == TEXT("ai") ? TEXT("답변 저장") : TEXT("선택 주석 수정"));
+                            }).OnClicked_Lambda([this]()
+                            {
+                                Write(Selected.Author == TEXT("ai") ? TEXT("reply") : TEXT("update"), false);
                                 return FReply::Handled();
                             })
                         ]
@@ -973,9 +988,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                             });
                             Note.Images.Remove(Image);
                             FString Error;
-                            if (JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Note, TEXT("update"), Error))
+                            const FString Operation = Note.Author == TEXT("ai") ? TEXT("reply") : TEXT("update");
+                            if (JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Note, Operation, Error))
                             {
-                                Refresh(Index);
+                                Refresh(Note.Author == TEXT("ai") ? INDEX_NONE : Index);
                             }
                             else
                             {
@@ -1274,6 +1290,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             RestoreWeight();
             StopDrawing();
             Rows->ClearChildren();
+            PendingNoteCount = 0;
             Attachments->ClearChildren();
             Selected = FJJReviewAnnotation();
             LoadGroups();
@@ -1330,9 +1347,49 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 GhostTake->SetSelectedItem(SelectedGhostTake);
             }
 
-            for (const FJJReviewAnnotation& Item : Bundle.Annotations)
+            TArray<int32> RowIndices;
+            for (int32 Index = 0; Index < Bundle.Annotations.Num(); ++Index)
             {
-                FString Label = FString::Printf(TEXT("%s [%s]"), *JJAnimReviewNotes::AnnotationLine(Item, MAX_int32, true), *Item.Status);
+                if (JJAnimReviewNotes::IsPendingAI(Bundle.Annotations[Index]))
+                {
+                    RowIndices.Add(Index);
+                }
+            }
+            PendingNoteCount = RowIndices.Num();
+            for (int32 Index = 0; Index < Bundle.Annotations.Num(); ++Index)
+            {
+                if (!JJAnimReviewNotes::IsPendingAI(Bundle.Annotations[Index]))
+                {
+                    RowIndices.Add(Index);
+                }
+            }
+            for (int32 Index : RowIndices)
+            {
+                const FJJReviewAnnotation& Item = Bundle.Annotations[Index];
+                const bool bPending = JJAnimReviewNotes::IsPendingAI(Item);
+                FString Label = JJAnimReviewNotes::AnnotationLine(Item, MAX_int32, true);
+                if (Item.Author == TEXT("ai"))
+                {
+                    FString Prefix = TEXT("[답변함] ");
+                    if (Item.Status == TEXT("resolved"))
+                    {
+                        Prefix = TEXT("[확인됨] ");
+                    }
+                    else if (bPending)
+                    {
+                        Prefix = TEXT("[AI 확인 요청] ");
+                    }
+                    Label = Prefix + Label;
+                }
+                else
+                {
+                    Label += FString::Printf(TEXT(" [%s]"), *Item.Status);
+                }
+                FString StateButton = Item.Status == TEXT("open") ? TEXT("해결") : TEXT("다시 열기");
+                if (bPending)
+                {
+                    StateButton = TEXT("괜찮음");
+                }
                 if (Item.AuthoredTake != Bundle.Take || Item.bFromPreviousVersion)
                 {
                     Label += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Item, Bundle.Take, LastFrames);
@@ -1362,7 +1419,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     ]
                     + SHorizontalBox::Slot().AutoWidth()
                     [
-                        SNew(SButton).Text(FText::FromString(Item.Status == TEXT("open") ? TEXT("해결") : TEXT("다시 열기")))
+                        SNew(SButton).Text(FText::FromString(StateButton))
                         .OnClicked_Lambda([this, Item]()
                         {
                             Write(Item.Status == TEXT("open") ? TEXT("resolve") : TEXT("reopen"), false, &Item);
@@ -1395,12 +1452,28 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             }
             ShowWeight();
             RefreshBrief();
+            ShowAISelectionStatus();
+        }
+
+        void ShowAISelectionStatus()
+        {
+            if (Selected.Author == TEXT("ai"))
+            {
+                const TCHAR* Message = Selected.Status == TEXT("resolved")
+                    ? TEXT("이미 확인한 요청입니다. 답변을 저장하면 다시 열립니다.")
+                    : TEXT("AI가 남긴 확인 요청입니다. 괜찮으면 '괜찮음'을, 고칠 점이 있으면 답변을 적고 '답변 저장'을 누르세요.");
+                Status->SetText(FText::FromString(Message));
+            }
         }
 
         void Select(const FJJReviewAnnotation& Item)
         {
             if (Item.AnnotationId != Selected.AnnotationId)
             {
+                if (Selected.Author == TEXT("ai") && Item.Author.IsEmpty())
+                {
+                    Status->SetText(FText::FromString(Bundle.Take));
+                }
                 Selected = Item;
                 StartFrame = Item.Frame;
                 FinishFrame = JJAnimReviewNotes::EndFrame(Item);
@@ -1408,7 +1481,14 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 ShowAttachments();
                 FString Message;
                 FString Instruction;
-                JJAnimReviewNotes::SplitPoseInstruction(Item.Text, Message, Instruction);
+                if (Item.Author == TEXT("ai"))
+                {
+                    Message = Item.Reply;
+                }
+                else
+                {
+                    JJAnimReviewNotes::SplitPoseInstruction(Item.Text, Message, Instruction);
+                }
                 Text->SetText(FText::FromString(Message));
                 Text->ClearImages();
                 Direction->SetSelectedItem(Directions[0]);
@@ -1439,7 +1519,11 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 Scene->InvalidateViews();
             }
             SyncDrawing();
-            if (Anim && JJAnimReviewNotes::EndFrame(Item) > FMath::RoundToInt(Anim->GetPlayLength() * Anim->GetSamplingFrameRate().AsDecimal()))
+            if (Item.Author == TEXT("ai"))
+            {
+                ShowAISelectionStatus();
+            }
+            else if (Anim && JJAnimReviewNotes::EndFrame(Item) > FMath::RoundToInt(Anim->GetPlayLength() * Anim->GetSamplingFrameRate().AsDecimal()))
             {
                 Status->SetText(FText::FromString(TEXT("지금 클립보다 뒤의 구간입니다. 시작·끝을 다시 정하고 수정하세요.")));
             }
@@ -1458,6 +1542,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             FJJReviewAnnotation Item = Row ? *Row : Selected;
             const bool bPoseRange = bPose && StartFrame != INDEX_NONE;
             FString Error;
+            if (Operation == TEXT("reply"))
+            {
+                Item.Reply = Text->GetText().ToString();
+            }
             if (Operation == TEXT("add") || Operation == TEXT("update"))
             {
                 FString Message;
@@ -1539,7 +1627,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 }
             }
             const bool bWriteContent = Operation == TEXT("add") || Operation == TEXT("update");
-            const bool bSaved = bWriteContent
+            const bool bSaved = bWriteContent || Operation == TEXT("reply")
                 ? JJAnimReviewService::EditAnnotationWithImages(Asset, Bundle.ContentId, Item, Operation, Text->GetImages(), Error)
                 : JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Item, Operation, Error);
             if (!bSaved)
@@ -1550,6 +1638,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             if (bWriteContent)
             {
                 ResetInput();
+            }
+            else if (Operation == TEXT("reply"))
+            {
+                Text->ClearImages();
             }
             Refresh();
             if (bPose)
@@ -1930,7 +2022,11 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     }
                 }
                 P = TargetCount > 0 ? P / TargetCount : Mesh->Bounds.Origin;
-                const FLinearColor Color = Item.bFromPreviousVersion ? FLinearColor::Yellow : FLinearColor(0.0f, 1.0f, 1.0f);
+                FLinearColor Color = Item.bFromPreviousVersion ? FLinearColor::Yellow : FLinearColor(0.0f, 1.0f, 1.0f);
+                if (JJAnimReviewNotes::IsPendingAI(Item))
+                {
+                    Color = FLinearColor(0.2f, 1.0f, 0.3f);
+                }
                 Lines->DrawPoint(P, Color, 12, 0, -1);
                 if (!Item.Direction.IsEmpty())
                 {
@@ -2016,6 +2112,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         TArray<TSharedPtr<FString>> Amounts;
         TSharedPtr<STextBlock> Status;
         TSharedPtr<SScrollBox> Rows;
+        int32 PendingNoteCount = 0;
         FJJReviewBundle Bundle;
         TArray<FJJReviewBundle> Takes;
         TMap<FString, int32> LastFrames;

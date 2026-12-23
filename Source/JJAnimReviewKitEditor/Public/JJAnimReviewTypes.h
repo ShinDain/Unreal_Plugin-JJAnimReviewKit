@@ -199,6 +199,12 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnnotation
 
     UPROPERTY()
     TArray<FJJReviewPoseDifference> PoseInstructions;
+
+    UPROPERTY()
+    FString Author;
+
+    UPROPERTY()
+    FString Reply;
 };
 
 USTRUCT()
@@ -309,7 +315,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBundle
     GENERATED_BODY()
 
     UPROPERTY()
-    int32 SchemaVersion = 3;
+    int32 SchemaVersion = 4;
 
     UPROPERTY()
     FString Asset;

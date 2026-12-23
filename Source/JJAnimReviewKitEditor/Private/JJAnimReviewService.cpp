@@ -5,6 +5,8 @@
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewStore.h"
 #include "Misc/DateTime.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "JJAnimReviewEditing.h"
 #include "JJAnimReviewComparison.h"
 #include "JJAnimReviewFindings.h"
@@ -405,7 +407,7 @@ bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const F
     if (!Images.IsEmpty())
     {
         const int32 ImageIndex = Operation == TEXT("add") ? Bundle.Annotations.Num() - 1 : EditedIndex;
-        if (!bWriteContent || !Bundle.Annotations.IsValidIndex(ImageIndex))
+        if ((!bWriteContent && Operation != TEXT("reply")) || !Bundle.Annotations.IsValidIndex(ImageIndex))
         {
             Error = TEXT("Invalid annotation image operation.");
             return false;
@@ -419,6 +421,10 @@ bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const F
                 return false;
             }
             Imported.Add(Note.Images.Last());
+        }
+        if (Operation == TEXT("reply"))
+        {
+            Bundle.Annotations[ImageIndex].Status = TEXT("open");
         }
     }
     Bundle.UpdatedUtc = FDateTime::UtcNow().ToIso8601();
@@ -456,20 +462,17 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     }
 
     FJJAnimReviewStore Store;
-    if (!Store.Open(OutputRoot, Asset, Response.Error))
-    {
-        return Response;
-    }
     if (UAnimMontage* Montage = JJAnimReviewMontageCompat::LoadMontage(Asset))
     {
-        if (Request.Sources.IsSet() || Request.Loop.IsSet() || Request.Skip.IsSet() || Request.bCapture)
+        if (Request.Sources.IsSet() || Request.Loop.IsSet() || Request.Skip.IsSet() || Request.Notes.IsSet() || Request.bCapture)
         {
-            Response.Error = TEXT("AnimMontage supports only -Profile and -Output; -Sources, -Loop, -Skip and sheet capture are unsupported.");
+            Response.Error = TEXT("AnimMontage supports only -Profile and -Output; -Sources, -Loop, -Skip, -Notes and sheet capture are unsupported.");
             return Response;
         }
 
         FJJReviewMontageReport Report;
-        if (!JJAnimReviewMontageCompat::Review(Montage, Profile, Report, Response.Error)
+        if (!Store.Open(OutputRoot, Asset, Response.Error)
+            || !JJAnimReviewMontageCompat::Review(Montage, Profile, Report, Response.Error)
             || !Store.SaveMontage(JJAnimReviewMontage::Markdown(Report), Response.Error))
         {
             return Response;
@@ -480,26 +483,29 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         return Response;
     }
 
-    TArray<FJJReviewBundle> Takes;
-    FJJReviewClipInfo Clip;
-    FJJReviewTargets Targets;
-    if (!Store.ReadClip(Clip, Response.Error) || !Store.ReadTargets(Targets, Response.Error))
+    TArray<FJJReviewAnnotation> RequestedNotes;
+    if (Request.Notes.IsSet() && Request.Notes.GetValue() != TEXT("none"))
     {
-        return Response;
+        const FString ProjectDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+        const FString Filename = FPaths::ConvertRelativePathToFull(ProjectDirectory, Request.Notes.GetValue());
+        FString Json;
+        if (!FFileHelper::LoadFileToString(Json, *Filename))
+        {
+            Response.Error = TEXT("Cannot read Notes file: ") + Filename;
+            return Response;
+        }
+        if (!JJAnimReviewNotes::ParseAINotes(Json, RequestedNotes, Response.Error))
+        {
+            return Response;
+        }
     }
     UAnimSequence* Animation = JJAnimReviewEngineCompat::LoadAnimation(Asset, Response.Error);
     if (!Animation)
     {
         return Response;
     }
-    if (!JJAnimReviewServicePrivate::UpdateClip(Request, Animation, Clip, Response.Error)
-        || !Store.ReadTakes(Takes, Response.Error))
-    {
-        return Response;
-    }
     FJJReviewBundle Bundle;
     Bundle.Asset = Asset;
-    Bundle.Clip = Clip;
     if (!JJAnimReviewEngineCompat::ResolveProfile(Animation, Profile, Bundle.ProfileSettings,
         Bundle.bEstimatedProfile, Response.Error, &Bundle.Profile))
     {
@@ -513,6 +519,22 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         return Response;
     }
+    if (!JJAnimReviewNotes::ValidateAINotes(RequestedNotes, Pose, Response.Error))
+    {
+        return Response;
+    }
+
+    TArray<FJJReviewBundle> Takes;
+    FJJReviewClipInfo Clip;
+    FJJReviewTargets Targets;
+    if (!Store.Open(OutputRoot, Asset, Response.Error)
+        || !Store.ReadClip(Clip, Response.Error) || !Store.ReadTargets(Targets, Response.Error)
+        || !JJAnimReviewServicePrivate::UpdateClip(Request, Animation, Clip, Response.Error)
+        || !Store.ReadTakes(Takes, Response.Error))
+    {
+        return Response;
+    }
+    Bundle.Clip = Clip;
     Pose.ContentId = Bundle.ContentId;
     JJAnimReviewModel::SelectTake(Bundle, Takes.IsEmpty() ? nullptr : &Takes.Last(), FDateTime::UtcNow().ToIso8601());
     if (Bundle.Take.IsEmpty())
@@ -520,9 +542,14 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         Response.Error = TEXT("Cannot allocate a new take: the take number exceeds int32 capacity.");
         return Response;
     }
+    if (Request.Notes.IsSet())
+    {
+        JJAnimReviewNotes::ApplyAINotes(Bundle, RequestedNotes);
+    }
     for (const auto& Note : Bundle.Annotations)
     {
-        if (!Pose.Samples.IsEmpty() && JJAnimReviewNotes::EndFrame(Note) > Pose.Samples.Last().SourceFrame)
+        if (Note.Author.IsEmpty() && !Pose.Samples.IsEmpty()
+            && JJAnimReviewNotes::EndFrame(Note) > Pose.Samples.Last().SourceFrame)
         {
             Bundle.Warnings.Add(TEXT("Carried annotation range exceeds the shorter clip; adjust its range: ") + Note.AnnotationId);
         }

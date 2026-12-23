@@ -33,6 +33,10 @@ int32 UJJAnimReviewCommandlet::Main(const FString& Params)
     {
         Request.Skip = Value;
     }
+    if (FParse::Value(*Params, TEXT("Notes="), Value, false))
+    {
+        Request.Notes = Value;
+    }
     Request.bCapture = FParse::Param(*Params, TEXT("Sheet"));
     const FJJAnimReviewResponse Response = JJAnimReviewService::Run(Request);
     if (Response.ExitCode == 2)

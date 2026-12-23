@@ -430,6 +430,212 @@ int32 JJAnimReviewNotes::EndFrame(const FJJReviewAnnotation& Note)
     return Note.EndFrame == INDEX_NONE ? Note.Frame : Note.EndFrame;
 }
 
+bool JJAnimReviewNotes::IsPendingAI(const FJJReviewAnnotation& Note)
+{
+    return Note.Author == TEXT("ai") && Note.Status == TEXT("open")
+        && Note.Reply.IsEmpty() && Note.Images.IsEmpty();
+}
+
+namespace JJAnimReviewNotesPrivate
+{
+    bool SameAIQuestion(const FJJReviewAnnotation& A, const FJJReviewAnnotation& B)
+    {
+        if (A.Author != TEXT("ai") || B.Author != TEXT("ai")
+            || A.Frame != B.Frame || JJAnimReviewNotes::EndFrame(A) != JJAnimReviewNotes::EndFrame(B)
+            || !A.Text.Equals(B.Text, ESearchCase::CaseSensitive))
+        {
+            return false;
+        }
+        const TArray<FName> ABones = JJAnimReviewNotes::Targets(A);
+        const TArray<FName> BBones = JJAnimReviewNotes::Targets(B);
+        return ABones.Num() == BBones.Num() && !ABones.ContainsByPredicate([&](FName Bone)
+        {
+            return !BBones.Contains(Bone);
+        });
+    }
+
+    bool ReadAIFrame(const FJsonObject& Object, const TCHAR* Field, int32& Frame)
+    {
+        const auto Value = Object.TryGetField(Field);
+        if (!Value || Value->Type != EJson::Number)
+        {
+            return false;
+        }
+        const double Number = Value->AsNumber();
+        if (!FMath::IsFinite(Number) || Number < 0 || Number > MAX_int32
+            || Number != FMath::FloorToDouble(Number))
+        {
+            return false;
+        }
+        Frame = static_cast<int32>(Number);
+        return true;
+    }
+}
+
+bool JJAnimReviewNotes::ParseAINotes(const FString& Json, TArray<FJJReviewAnnotation>& Notes, FString& Error)
+{
+    TSharedPtr<FJsonObject> Object;
+    const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Object) || !Object
+        || Object->Values.Num() != 2 || !Object->HasTypedField<EJson::Number>(TEXT("schemaVersion"))
+        || Object->GetNumberField(TEXT("schemaVersion")) != 1
+        || !Object->TryGetArrayField(TEXT("notes"), Entries) || Entries->Num() < 1 || Entries->Num() > 10)
+    {
+        Error = TEXT("Notes requires schemaVersion 1 and an array of 1–10 notes, with no unknown fields.");
+        return false;
+    }
+    for (const auto& Field : Object->Values)
+    {
+        const FString Key(Field.Key.Len(), *Field.Key);
+        if (!Key.Equals(TEXT("schemaVersion"), ESearchCase::CaseSensitive)
+            && !Key.Equals(TEXT("notes"), ESearchCase::CaseSensitive))
+        {
+            Error = TEXT("Notes unknown field: ") + Key;
+            return false;
+        }
+    }
+
+    TArray<FJJReviewAnnotation> Parsed;
+    for (int32 Index = 0; Index < Entries->Num(); ++Index)
+    {
+        const FString Prefix = FString::Printf(TEXT("Notes item %d: "), Index + 1);
+        const auto& Value = (*Entries)[Index];
+        if (!Value || Value->Type != EJson::Object)
+        {
+            Error = Prefix + TEXT("expected an object.");
+            return false;
+        }
+        const auto Entry = Value->AsObject();
+        for (const auto& Field : Entry->Values)
+        {
+            const FString Key(Field.Key.Len(), *Field.Key);
+            if (!Key.Equals(TEXT("frame"), ESearchCase::CaseSensitive)
+                && !Key.Equals(TEXT("endFrame"), ESearchCase::CaseSensitive)
+                && !Key.Equals(TEXT("bones"), ESearchCase::CaseSensitive)
+                && !Key.Equals(TEXT("text"), ESearchCase::CaseSensitive))
+            {
+                Error = Prefix + TEXT("unknown field: ") + Key;
+                return false;
+            }
+        }
+
+        FJJReviewAnnotation Note;
+        Note.Author = TEXT("ai");
+        if (!JJAnimReviewNotesPrivate::ReadAIFrame(*Entry, TEXT("frame"), Note.Frame)
+            || (Entry->HasField(TEXT("endFrame"))
+                && !JJAnimReviewNotesPrivate::ReadAIFrame(*Entry, TEXT("endFrame"), Note.EndFrame)))
+        {
+            Error = Prefix + TEXT("frame and optional endFrame must be nonnegative integers.");
+            return false;
+        }
+        if (!Entry->HasTypedField<EJson::String>(TEXT("text")))
+        {
+            Error = Prefix + TEXT("text must be a string.");
+            return false;
+        }
+        Note.Text = Entry->GetStringField(TEXT("text")).Replace(TEXT("\r\n"), TEXT("\n")).TrimStartAndEnd();
+        if (Note.Text.IsEmpty() || Note.Text.Len() > 300)
+        {
+            Error = Prefix + TEXT("text must contain 1–300 characters after trimming.");
+            return false;
+        }
+        if (Entry->HasField(TEXT("bones")))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Bones = nullptr;
+            if (!Entry->TryGetArrayField(TEXT("bones"), Bones))
+            {
+                Error = Prefix + TEXT("bones must be an array of bone names.");
+                return false;
+            }
+            for (const auto& BoneValue : *Bones)
+            {
+                if (!BoneValue || BoneValue->Type != EJson::String || BoneValue->AsString().IsEmpty()
+                    || BoneValue->AsString().Len() >= NAME_SIZE)
+                {
+                    Error = Prefix + TEXT("invalid bone name.");
+                    return false;
+                }
+                const FName Bone(*BoneValue->AsString());
+                if (Bone.IsNone())
+                {
+                    Error = Prefix + TEXT("invalid bone name.");
+                    return false;
+                }
+                Note.Bones.AddUnique(Bone);
+            }
+        }
+        if (Note.Bones.Num() == 1)
+        {
+            Note.Bone = Note.Bones[0];
+        }
+        if (Parsed.ContainsByPredicate([&](const FJJReviewAnnotation& Other)
+        {
+            return JJAnimReviewNotesPrivate::SameAIQuestion(Other, Note);
+        }))
+        {
+            Error = Prefix + TEXT("duplicate question (range, bones and text).");
+            return false;
+        }
+        Parsed.Add(MoveTemp(Note));
+    }
+    Notes = MoveTemp(Parsed);
+    return true;
+}
+
+bool JJAnimReviewNotes::ValidateAINotes(const TArray<FJJReviewAnnotation>& Notes, const FJJReviewPoseData& Pose, FString& Error)
+{
+    for (int32 Index = 0; Index < Notes.Num(); ++Index)
+    {
+        const auto& Note = Notes[Index];
+        const FString Prefix = FString::Printf(TEXT("Notes item %d: "), Index + 1);
+        if (Pose.Samples.IsEmpty())
+        {
+            Error = Prefix + TEXT("no pose samples.");
+            return false;
+        }
+        if (!ValidateRange(Note, Pose.Samples.Last().SourceFrame, Error))
+        {
+            Error = Prefix + Error;
+            return false;
+        }
+        for (FName Bone : Targets(Note))
+        {
+            if (!Pose.BoneNames.Contains(Bone))
+            {
+                Error = Prefix + TEXT("missing bone: ") + Bone.ToString();
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void JJAnimReviewNotes::ApplyAINotes(FJJReviewBundle& Bundle, const TArray<FJJReviewAnnotation>& Notes)
+{
+    Bundle.Annotations.RemoveAll([&](const FJJReviewAnnotation& Existing)
+    {
+        return IsPendingAI(Existing) && !Notes.ContainsByPredicate([&](const FJJReviewAnnotation& Requested)
+        {
+            return JJAnimReviewNotesPrivate::SameAIQuestion(Existing, Requested);
+        });
+    });
+    for (const auto& Requested : Notes)
+    {
+        if (Bundle.Annotations.ContainsByPredicate([&](const FJJReviewAnnotation& Existing)
+        {
+            return JJAnimReviewNotesPrivate::SameAIQuestion(Existing, Requested);
+        }))
+        {
+            continue;
+        }
+        FJJReviewAnnotation Added = Requested;
+        Added.AnnotationId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        Added.AuthoredTake = Bundle.Take;
+        Added.AuthoredContentId = Bundle.ContentId;
+        Bundle.Annotations.Add(MoveTemp(Added));
+    }
+}
+
 bool JJAnimReviewNotes::ValidateRange(const FJJReviewAnnotation& Note, int32 LastFrame, FString& Error)
 {
     if (Note.Frame < 0 || EndFrame(Note) < Note.Frame || EndFrame(Note) > LastFrame)
@@ -515,6 +721,21 @@ FString JJAnimReviewNotes::AnnotationLine(const FJJReviewAnnotation& Note, int32
         ? JJAnimReviewNotesPrivate::BoneList(Targets(Note), 160)
         : JJAnimReviewNotesPrivate::OneLine(Note.GroupName).Left(160);
     FString Line = FString::Printf(TEXT("%s [%s]"), *RangeText(Note), *JJAnimReviewNotesPrivate::OneLine(Target));
+    if (Note.Author == TEXT("ai"))
+    {
+        const FString Question = Note.Text.Left(TextLimit);
+        Line += TEXT(" AI 질문: ") + (bMultiline ? Question : JJAnimReviewNotesPrivate::OneLine(Question));
+        if (!Note.Reply.IsEmpty())
+        {
+            Line += bMultiline ? TEXT("\n답변: ") + Note.Reply
+                : TEXT(" → 사용자 답변: ") + JJAnimReviewNotesPrivate::OneLine(Note.Reply);
+        }
+        else if (!Note.Images.IsEmpty())
+        {
+            Line += bMultiline ? TEXT("\n답변: 이미지 참고") : TEXT(" → 사용자 답변: 이미지 참고");
+        }
+        return Line;
+    }
     if (!Note.Direction.IsEmpty())
     {
         Line += TEXT(" ") + Note.Direction;
