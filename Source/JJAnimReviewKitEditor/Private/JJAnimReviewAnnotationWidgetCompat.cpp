@@ -1451,8 +1451,8 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 }
             }
             ShowWeight();
-            RefreshBrief();
             ShowAISelectionStatus();
+            RefreshBrief();
         }
 
         void ShowAISelectionStatus()

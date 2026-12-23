@@ -71,13 +71,18 @@ namespace JJAnimReviewKitR8TestsPrivate
         return Object;
     }
 
-    // Turns a v3 record into the shape the v2 writer produced.
+    // Turns a current record into the shape the v2 writer produced.
     TSharedPtr<FJsonObject> R8AsV2(const FJJReviewBundle& Bundle)
     {
         FString Json;
         JJAnimReviewModel::ToJson(Bundle, Json);
         const TSharedPtr<FJsonObject> Object = R8Parse(Json);
         Object->SetNumberField(TEXT("schemaVersion"), 2);
+        for (const auto& Value : Object->GetArrayField(TEXT("annotations")))
+        {
+            Value->AsObject()->RemoveField(TEXT("author"));
+            Value->AsObject()->RemoveField(TEXT("reply"));
+        }
         Object->RemoveField(TEXT("clip"));
         Object->RemoveField(TEXT("findings"));
         Object->RemoveField(TEXT("takeDifferences"));
@@ -112,7 +117,7 @@ bool FJJAnimReviewR8V2Test::RunTest(const FString& Parameters)
         return false;
     }
     TestTrue(FString::Printf(TEXT("Migrated record validates (%s)"), *Error), JJAnimReviewModel::ValidateBundle(Loaded, Error));
-    TestEqual(TEXT("Migrated to v3 in memory"), Loaded.SchemaVersion, 3);
+    TestEqual(TEXT("Migrated to v4 in memory"), Loaded.SchemaVersion, 4);
     TestEqual(TEXT("Raw check kept"), Loaded.Checks.Num(), 1);
     TestEqual(TEXT("Take difference moved out of checks"), Loaded.TakeDifferences.Num(), 1);
     TestEqual(TEXT("No invented findings"), Loaded.Findings.Num(), 0);

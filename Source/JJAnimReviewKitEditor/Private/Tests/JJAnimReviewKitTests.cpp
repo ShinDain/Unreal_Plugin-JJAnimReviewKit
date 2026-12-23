@@ -457,7 +457,7 @@ bool FJJAnimReviewJsonTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Missing field is rejected"), JJAnimReviewModel::FromJson(Write(Missing), Loaded, Error));
 
     TSharedPtr<FJsonObject> Future = MakeShared<FJsonObject>(*Object);
-    Future->SetNumberField(TEXT("schemaVersion"), 4);
+    Future->SetNumberField(TEXT("schemaVersion"), 5);
     TestFalse(TEXT("Unsupported schema version is rejected"), JJAnimReviewModel::FromJson(Write(Future), Loaded, Error));
 
     TestFalse(TEXT("Garbage is rejected"), JJAnimReviewModel::FromJson(TEXT("{not json"), Loaded, Error));

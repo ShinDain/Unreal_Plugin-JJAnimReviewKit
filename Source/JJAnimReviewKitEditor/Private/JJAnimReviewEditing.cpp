@@ -68,6 +68,11 @@ bool JJAnimReviewEditing::Apply(FJJReviewBundle& Bundle, FJJReviewAnnotation Ann
             Error = TEXT("Only AI annotations accept replies.");
             return false;
         }
+        if (Annotation.Reply.TrimStartAndEnd().IsEmpty())
+        {
+            Annotation.Reply.Reset();
+        }
+
         const bool bNewReply = !Existing.Reply.Equals(Annotation.Reply, ESearchCase::CaseSensitive);
         const bool bNewImage = Annotation.Images.ContainsByPredicate([&](const FString& Image)
         {
