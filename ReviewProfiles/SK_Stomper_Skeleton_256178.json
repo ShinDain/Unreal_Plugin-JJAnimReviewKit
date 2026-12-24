@@ -5,7 +5,7 @@
     "bGroundFromClip": false,
     "footBones": ["ball_l", "ball_r"],
     "penetrationBones": ["ball_l", "ball_r"],
-    "ignoredBones": ["hatch_*", "muzzle_*"],
+    "ignoredBones": ["hatch_*", "muzzle_*", "port_*", "gun_*"],
     "checks": { "joint_limits": { "bEnabled": false, "threshold": 5, "severity": "warning" } }
   }
 }
