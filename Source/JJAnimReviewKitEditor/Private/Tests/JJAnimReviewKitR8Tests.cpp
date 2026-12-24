@@ -78,6 +78,17 @@ namespace JJAnimReviewKitR8TestsPrivate
         JJAnimReviewModel::ToJson(Bundle, Json);
         const TSharedPtr<FJsonObject> Object = R8Parse(Json);
         Object->SetNumberField(TEXT("schemaVersion"), 2);
+        Object->SetArrayField(TEXT("poseDifferences"), {});
+        for (const auto& Value : Object->GetArrayField(TEXT("annotations")))
+        {
+            const TSharedPtr<FJsonObject> Note = Value->AsObject();
+            Note->RemoveField(TEXT("replies"));
+            Note->RemoveField(TEXT("poseResults"));
+            Note->SetStringField(TEXT("reply"), TEXT(""));
+            Note->SetStringField(TEXT("direction"), TEXT(""));
+            Note->SetStringField(TEXT("amount"), TEXT(""));
+            Note->SetBoolField(TEXT("bFromPreviousVersion"), false);
+        }
         for (const auto& Value : Object->GetArrayField(TEXT("annotations")))
         {
             Value->AsObject()->RemoveField(TEXT("author"));
@@ -118,9 +129,9 @@ bool FJJAnimReviewR8V2Test::RunTest(const FString& Parameters)
         return false;
     }
     TestTrue(FString::Printf(TEXT("Migrated record validates (%s)"), *Error), JJAnimReviewModel::ValidateBundle(Loaded, Error));
-    TestEqual(TEXT("Migrated to v5 in memory"), Loaded.SchemaVersion, 5);
+    TestEqual(TEXT("Migrated to v6 in memory"), Loaded.SchemaVersion, 6);
     TestEqual(TEXT("Raw check kept"), Loaded.Checks.Num(), 1);
-    TestEqual(TEXT("Take difference moved out of checks"), Loaded.TakeDifferences.Num(), 1);
+    TestEqual(TEXT("Old take differences are not carried into v6"), Loaded.TakeDifferences.Num(), 0);
     TestEqual(TEXT("No invented findings"), Loaded.Findings.Num(), 0);
     TestEqual(TEXT("Clip asset filled"), Loaded.Clip.Asset, R8Asset);
     TestTrue(TEXT("Recorded failure is still shown"), JJAnimReviewModel::MakeMarkdown(Loaded).Contains(TEXT("failed pop hand_r")));
@@ -402,7 +413,7 @@ bool FJJAnimReviewR8SkipTest::RunTest(const FString& Parameters)
     };
     TestEqual(TEXT("Skipped once with its reason"), Count(TEXT("pop")), 1);
     TestEqual(TEXT("Loop check is off for one-shots"), Count(TEXT("loop_mismatch")), 1);
-    TestEqual(TEXT("Socket check without pairs is skipped, not a warning"), Count(TEXT("socket_drift")), 1);
+    TestEqual(TEXT("The removed socket check reports nothing"), Count(TEXT("socket_drift")), 0);
     return true;
 }
 

@@ -92,6 +92,17 @@ namespace JJAnimReviewKitR14TestsPrivate
         JJAnimReviewModel::ToJson(Bundle, Json);
         const TSharedPtr<FJsonObject> Object = R14Parse(Json);
         Object->SetNumberField(TEXT("schemaVersion"), Version);
+        Object->SetArrayField(TEXT("poseDifferences"), {});
+        for (const auto& Value : Object->GetArrayField(TEXT("annotations")))
+        {
+            const TSharedPtr<FJsonObject> Note = Value->AsObject();
+            Note->RemoveField(TEXT("replies"));
+            Note->RemoveField(TEXT("poseResults"));
+            Note->SetStringField(TEXT("reply"), TEXT(""));
+            Note->SetStringField(TEXT("direction"), TEXT(""));
+            Note->SetStringField(TEXT("amount"), TEXT(""));
+            Note->SetBoolField(TEXT("bFromPreviousVersion"), false);
+        }
         const TSharedPtr<FJsonObject> Profile = Object->GetObjectField(TEXT("profileSettings"));
         Profile->RemoveField(TEXT("jointStandard"));
         Profile->GetObjectField(TEXT("checks"))->RemoveField(TEXT("joint_range"));
@@ -565,6 +576,7 @@ bool FJJAnimReviewR14FormatsTest::RunTest(const FString& Parameters)
     FJJReviewBundle Bundle = R14Bundle();
     FJJReviewAnnotation& Note = Bundle.Annotations.AddDefaulted_GetRef();
     Note.AnnotationId = TEXT("n");
+    Note.EndFrame = 0;
     Note.Text = TEXT("user");
     Note.AuthoredTake = TEXT("take_1");
     Note.AuthoredContentId = Bundle.ContentId;
@@ -577,7 +589,7 @@ bool FJJAnimReviewR14FormatsTest::RunTest(const FString& Parameters)
         {
             continue;
         }
-        TestTrue(FString::Printf(TEXT("v%d becomes v5 with none/auto/clip v2"), Version), Loaded.SchemaVersion == 5
+        TestTrue(FString::Printf(TEXT("v%d becomes v6 with none/auto/clip v2"), Version), Loaded.SchemaVersion == 6
             && Loaded.ProfileSettings.JointStandard == TEXT("none") && Loaded.Clip.JointStandard == TEXT("auto") && Loaded.Clip.SchemaVersion == 2);
 
         TSharedPtr<FJsonObject> Mixed = R14AsOld(Bundle, Version);
@@ -599,7 +611,7 @@ bool FJJAnimReviewR14FormatsTest::RunTest(const FString& Parameters)
     FString Json;
     JJAnimReviewModel::ToJson(Bundle, Json);
     FJJReviewBundle Loaded;
-    TestTrue(TEXT("v5 round trip: ") + Error, R14Reads(Json, Loaded, Error) && Loaded.ProfileSettings.JointStandard == TEXT("male")
+    TestTrue(TEXT("v6 round trip: ") + Error, R14Reads(Json, Loaded, Error) && Loaded.ProfileSettings.JointStandard == TEXT("male")
         && Loaded.Clip.JointStandard == TEXT("machine"));
     FString Again;
     JJAnimReviewModel::ToJson(Loaded, Again);
@@ -615,7 +627,7 @@ bool FJJAnimReviewR14FormatsTest::RunTest(const FString& Parameters)
     Bad(TEXT("Clip unknown"), [](FJsonObject& Object) { Object.GetObjectField(TEXT("clip"))->SetStringField(TEXT("jointStandard"), TEXT("robot")); });
     Bad(TEXT("Missing profile field"), [](FJsonObject& Object) { Object.GetObjectField(TEXT("profileSettings"))->RemoveField(TEXT("jointStandard")); });
     Bad(TEXT("Missing clip field"), [](FJsonObject& Object) { Object.GetObjectField(TEXT("clip"))->RemoveField(TEXT("jointStandard")); });
-    Bad(TEXT("Future version"), [](FJsonObject& Object) { Object.SetNumberField(TEXT("schemaVersion"), 6); });
+    Bad(TEXT("Future version"), [](FJsonObject& Object) { Object.SetNumberField(TEXT("schemaVersion"), 7); });
 
     // clip.json through the store.
     const FString Output = TEXT("ClaudeTests_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
@@ -759,7 +771,7 @@ bool FJJAnimReviewR14CommandletTest::RunTest(const FString& Parameters)
 
     // The tutorial skeleton has no mannequin bones: the chosen standard reaches the check, which skips with names.
     const FString Review = R14Text(Root / JJAnimReviewModel::AssetDirectoryKey(R14Idle) / TEXT("take_1/review.json"));
-    TestTrue(TEXT("Saved review is v5 and names the missing bones"), Review.Contains(TEXT("Missing required bones: ")) && Review.Contains(TEXT("\"schemaVersion\": 5")));
+    TestTrue(TEXT("Saved review is v6 and names the missing bones"), Review.Contains(TEXT("Missing required bones: ")) && Review.Contains(TEXT("\"schemaVersion\": 6")));
 
     for (const TCHAR* Value : { TEXT("none"), TEXT("auto"), TEXT("female"), TEXT("machine") })
     {

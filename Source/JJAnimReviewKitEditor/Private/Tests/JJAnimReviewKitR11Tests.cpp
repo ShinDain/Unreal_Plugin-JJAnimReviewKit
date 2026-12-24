@@ -275,7 +275,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewR11OrderTest, "JJAnimReviewKit.R11
 bool FJJAnimReviewR11OrderTest::RunTest(const FString& Parameters)
 {
     const FJJReviewProfileSettings Default;
-    TestEqual(TEXT("Fourteen checks"), Default.Checks.Num(), 14);
+    TestEqual(TEXT("Thirteen checks"), Default.Checks.Num(), 13);
     TestTrue(TEXT("Levels"), Default.Checks[TEXT("limb_direction")].Severity == TEXT("failed") && Default.Checks[TEXT("limb_flip")].Severity == TEXT("failed")
         && Default.Checks[TEXT("body_overlap")].Severity == TEXT("warning"));
 
