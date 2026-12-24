@@ -238,6 +238,42 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBrief
 };
 
 USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewDraft
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Key;
+
+    UPROPERTY()
+    FString Text;
+
+    UPROPERTY()
+    FString BaseText;
+
+    UPROPERTY()
+    int32 StartFrame = -1;
+
+    UPROPERTY()
+    int32 EndFrame = -1;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewDrafts
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    int32 SchemaVersion = 1;
+
+    UPROPERTY()
+    FString Asset;
+
+    UPROPERTY()
+    TArray<FJJReviewDraft> Drafts;
+};
+
+USTRUCT()
 struct JJANIMREVIEWKITEDITOR_API FJJReviewClipInfo
 {
     GENERATED_BODY()

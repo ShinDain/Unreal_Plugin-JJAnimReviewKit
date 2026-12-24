@@ -450,7 +450,7 @@ bool FJJAnimReviewCleanAndInputTest::RunTest(const FString& Parameters)
         }
     }
     TestEqual(TEXT("Clean data has no failures (no false positives)"), Failed, 0);
-    TestTrue(TEXT("Default profile runs all thirteen checks"), Profile.Checks.Num() == 13);
+    TestTrue(TEXT("Default profile runs all fourteen checks"), Profile.Checks.Num() == 14);
 
     FJJReviewPoseData Broken = Clean;
     Broken.Samples[3].ComponentTransforms.Pop();

@@ -171,3 +171,31 @@ Profile JSON stays at v1 and accepts optional settings.jointStandard (none/femal
 Each start uses the shortest window of at least 1/15 − 0.0001 seconds. The difference between endpoints is divided by elapsed sample time. Angular rates use deg/s and linear rates use m/s. Hand and foot positions are relative to the pelvis. Travel uses horizontal pelvis displacement, and jump findings use upward pelvis displacement. The earliest window wins a tie.
 
 Measured is a percentage of the selected speed reference. Threshold stores 150 or 200 plus the configured extra percentage points (default 0). Whole-body travel, jump and rotation use the warning boundary. Finding.axis records the part and reference speed. CheckResult.message also includes the measured speed. The review v5 and clip v2 formats continue to carry these settings and results.
+
+## R16 trunk-relative checks and annotation drafts
+
+| ID | Assumption | Public API / implementation |
+|---|---|---|
+| A63 | Component-space samples already include the root rotation. The shortest quaternion distance measures adjacent chest turns. Inverse chest/pelvis rotation removes trunk rotation from direction vectors without scale or translation. | Core/Public/Math/Quat.h. See JJAnimReviewChecks.cpp and A2. |
+| A64 | Multi-line text change notifications may fire during programmatic SetText. A guard suppresses them. The core ticker runs the one-shot callback on the editor game thread and is canceled before an immediate flush. The PanelTab close callback and widget destructor both flush. | Slate/Public/Widgets/Input/SMultiLineEditableTextBox.h, Core/Public/Containers/Ticker.h, Slate/Public/Widgets/Docking/SDockTab.h. See JJAnimReviewNoteInputCompat.cpp and JJAnimReviewAnnotationWidgetCompat.cpp. |
+| A65 | The game-thread annotation tab updates draft.json independently of bundle transactions. Same-directory Win32 replacement commits .next or quarantines an unreadable file as .broken. A failed quarantine blocks replacement. | JJAnimReviewStore::ReadDrafts/SaveDraft, JJAnimReviewService::ReadDrafts/SaveDraft and A51. |
+
+`draft.json` v1 has schemaVersion, asset and drafts entries containing key, text, baseText, startFrame and endFrame. Keys are unique within the asset. Text is nonempty. Frames are both -1 or integer values with 0 ≤ startFrame ≤ endFrame. Deleting the last entry removes the file. The commandlet, review Markdown and take pruning have no draft dependency.
+
+## R17 cross-clip questions
+
+| ID | Assumption | Public API / implementation |
+|---|---|---|
+| A66 | The saved object path identifies a mounted package. Checking that package on disk leaves the asset unloaded. | `FPackageName::ObjectPathToPackageName` and `DoesPackageExist` in CoreUObject/Public/Misc/PackageName.h. See JJAnimReviewEngineCompat.cpp. |
+| A67 | Persona checks compatibility from the editing toolkit's skeleton to the new asset's skeleton. The editor's public setter switches the document and preview. Check the resulting preview before selecting. | `USkeleton::IsCompatibleForEditor`, `IPersonaToolkit::GetSkeleton`, `IAnimationEditor::SetAnimationAsset`. Contract evidence in PersonaToolkit.cpp and AnimationEditor.cpp. See JJAnimReviewAnnotationWidgetCompat.cpp. |
+| A68 | The engine animation toolkit reports `AnimationEditor` through `GetEditorName`. Its public shared interface owns a document-local tab manager. `TryInvokeTab` returns the existing tab or spawns the widget synchronously. The widget accepts the selection after its first Refresh and consumes any selection received during Refresh once. | `UAssetEditorSubsystem::FindEditorForAsset` and `OpenEditorForAsset`, `IAssetEditorInstance::GetEditorName`, `IAnimationEditor`, `FTabManager::TryInvokeTab`. Name evidence in AssetEditorToolkit.cpp and AnimationEditor.cpp. See JJAnimReviewAnnotationWidgetCompat.cpp. |
+
+## R18 weapon checks and display
+
+| ID | Assumption | Public API / implementation |
+|---|---|---|
+| A69 | The plugin base directory contains read-only `ReviewWeapons/*.json`. Match the animation skeleton's object path. Reuse A54's PhysicsAsset shape extraction and use unit scale for the numeric checks, matching the reference pose script. | `IPluginManager::FindPlugin`, `IPlugin::GetBaseDir`, `UAnimationAsset::GetSkeleton`, `UObject::GetPathName`, and the A54 public mesh/physics APIs. See JJAnimReviewEngineCompat.cpp and JJAnimReviewWeapons.cpp. |
+| A70 | Persona registers one post-tick callback for target lines or visible automatic weapon components. Both weapon displays reuse the public component creation path and use local offset × current bone world transform. The tab removes its components on clip change and close. | `IPersonaPreviewScene::AddComponent`, `RemoveComponent`, `RegisterOnPostTick`, `UnregisterOnPostTick`, `USkinnedMeshComponent::GetBoneIndex` / `GetBoneTransform`, `USceneComponent::SetWorldTransform`. See JJAnimReviewTargetPanelCompat.cpp and `CreateTargetWeapon` in JJAnimReviewTargetCompat.cpp. |
+| A71 | Each sheet column places meshes in the same rooted scene as its pose and fits the camera to the capsule ends plus the radius. The capture show-only list limits which components contribute to the rendered view. | `FPreviewScene::AddComponent` / `RemoveComponent`, `USceneCaptureComponent::ShowOnlyComponent` and A11. See JJAnimReviewCaptureCompat.cpp. |
+
+The weapon parser reads JSON object keys through `FStringView` for UE 5.8 shared-string keys. The numeric path reuses the capsule-depth formula with the reference script's segment distance. `body_overlap` retains its original `FMath::SegmentDistToSegmentSafe` path.

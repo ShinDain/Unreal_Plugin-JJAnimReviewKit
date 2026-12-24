@@ -11,11 +11,14 @@ class FJJAnimReviewStore
 public:
     ~FJJAnimReviewStore();
     static bool ResolveOutputRoot(const FString& Requested, FString& Output, FString& Error);
+    static bool ScanLatest(const FString& OutputRoot, TArray<FJJReviewBundle>& Bundles, int32& Unreadable, FString& Error);
     bool Open(const FString& OutputRoot, const FString& Asset, FString& Error);
     bool OpenReadOnly(const FString& OutputRoot, const FString& Asset, FString& Error);
     bool ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Error);
     bool ReadBrief(FJJReviewBrief& Brief, FString& Error) const;
     bool SaveBrief(const FJJReviewBrief& Brief, FString& Error) const;
+    bool ReadDrafts(FJJReviewDrafts& Drafts, FString& Error) const;
+    bool SaveDraft(const FJJReviewDraft& Draft, FString& Error) const;
     bool SaveMontage(const FString& Markdown, FString& Error) const;
     bool ReadClip(FJJReviewClipInfo& Clip, FString& Error) const;
     bool SaveClip(const FJJReviewClipInfo& Clip, FString& Error) const;

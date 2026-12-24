@@ -62,13 +62,17 @@ struct FJJReviewCheckContext
     TArray<FJJReviewBodyPair> BodyPairs;
     FString JointStandard = TEXT("none");
     TMap<FName, FTransform> ReferencePose;
+    TMap<FName, TArray<FJJReviewBodyShape>> WeaponBodyShapes;
+    bool bHasWeaponPhysicsAsset = false;
 };
 
 namespace JJAnimReviewChecks
 {
+    using FSegmentDistance = double (*)(const FVector&, const FVector&, const FVector&, const FVector&);
+
     double BendDegrees(const FVector& U, const FVector& V);
     double OverlapDepth(const FJJReviewBodyShape& First, const FTransform& FirstBone,
-        const FJJReviewBodyShape& Second, const FTransform& SecondBone);
+        const FJJReviewBodyShape& Second, const FTransform& SecondBone, FSegmentDistance MeasureDistance = nullptr);
 
     // Full content identity still uses all frames; expensive checks cap at 10000 samples.
     TArray<FJJReviewCheckResult> Evaluate(const FJJReviewPoseData& Pose,

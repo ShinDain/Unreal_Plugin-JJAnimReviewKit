@@ -38,11 +38,11 @@ FJJReviewProfileSettings::FJJReviewProfileSettings()
         TEXT("foot_sliding"), TEXT("penetration"), TEXT("pop"), TEXT("joint_limits"),
         TEXT("root_discontinuity"), TEXT("loop_mismatch"), TEXT("socket_drift"),
         TEXT("limb_direction"), TEXT("limb_flip"), TEXT("body_overlap"), TEXT("pop_distance"),
-        TEXT("joint_range"), TEXT("body_speed")
+        TEXT("joint_range"), TEXT("body_speed"), TEXT("arm_still")
     };
     const double Thresholds[] =
     {
-        2.0, 1.0, 90.0, 5.0, 10.0, 2.0, 2.0, 60.0, 40.0, 3.0, 20.0, 0.0, 0.0
+        2.0, 1.0, 90.0, 5.0, 10.0, 2.0, 2.0, 60.0, 40.0, 3.0, 20.0, 0.0, 0.0, 120.0
     };
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
     {
@@ -51,6 +51,7 @@ FJJReviewProfileSettings::FJJReviewProfileSettings()
         Checks.Add(FName(Keys[Index]), Setting);
     }
     Checks.FindChecked(TEXT("body_overlap")).Severity = TEXT("warning");
+    Checks.FindChecked(TEXT("arm_still")).Severity = TEXT("warning");
 }
 
 FJJReviewProfileSettings FJJReviewProfileSettings::Estimate(const TArray<FName>& BoneNames)

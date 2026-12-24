@@ -6,6 +6,7 @@
 #include "JJAnimReviewCaptureSettings.h"
 #include "JJAnimReviewNotes.h"
 #include "JJAnimReviewTargets.h"
+#include "JJAnimReviewWeaponTypes.h"
 #include "UObject/StrongObjectPtr.h"
 
 class UAnimSequence;
@@ -45,6 +46,7 @@ namespace JJAnimReviewEngineCompat
     bool BuildVertexColors(USkeletalMesh* Mesh, const TMap<FName, FJJReviewBoneColor>& Colors,
         TMap<int32, TArray<FLinearColor>>& LODColors, FString& Reason, bool* bNoTargets = nullptr);
     bool NormalizeAssetPath(const FString& Input, FString& ObjectPath, FString& Error);
+    bool AnimationPackageExists(const FString& ObjectPath);
     void CollectBetweenReviews();
     UAnimSequence* LoadAnimation(const FString& ObjectPath, FString& Error);
     bool ResolveProfile(UAnimSequence* Animation, const FString& ProfilePath,
@@ -54,12 +56,15 @@ namespace JJAnimReviewEngineCompat
     bool Sample(UAnimSequence* Animation, const TArray<double>& Times,
         FJJReviewPoseData& Output, FString& Error, USkeletalMesh* OptionalMesh = nullptr);
     FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile,
-        const FString& JointStandard = TEXT("none"));
+        const FString& JointStandard = TEXT("none"), bool bGatherWeaponBody = false);
+    bool LoadWeaponSettings(TArray<FJJReviewWeapon>& Weapons, FString& Error);
+    void FilterWeaponSettings(const UAnimSequence* Animation, const FString& Asset, TArray<FJJReviewWeapon>& Weapons);
     bool CaptureSheet(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
         const FJJReviewCaptureSettings& Settings, const FString& Filename, FString& Reason);
     bool CaptureSheetWithNotes(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
         const FJJReviewCaptureSettings& Settings, const TArray<FJJReviewAnnotation>& Notes,
-        const FString& Filename, FString& Reason, const FJJReviewResolvedTargets* Targets = nullptr);
+        const FString& Filename, FString& Reason, const FJJReviewResolvedTargets* Targets = nullptr,
+        const TArray<FJJReviewWeapon>* WeaponSettings = nullptr);
     bool LoadBoneGroups(UAnimSequence* Animation, TArray<FJJReviewBoneGroup>& User,
         TArray<FJJReviewBoneGroup>& Resolved, bool& bTemplateMatched, FString& Error);
     bool SaveBoneGroups(UAnimSequence* Animation, const TArray<FJJReviewBoneGroup>& User, FString& Error);

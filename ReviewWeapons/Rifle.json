@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "name": "총",
+  "skeleton": "/Game/GASP/Characters/UEFN_Mannequin/Meshes/SK_UEFN_Mannequin.SK_UEFN_Mannequin",
+  "mesh": "/Game/Ter/Enemy/Walker/AssaultRifleWalker/Weapon/Mesh/SM_Rifle.SM_Rifle",
+  "bone": "weapon_r",
+  "rotationDegrees": { "x": 0, "y": 0, "z": -90 },
+  "clips": ["/Game/Ter/Player/Animations/Combat/Rifle/*"],
+  "shapes": [
+    { "name": "개머리판", "startCm": { "x": -44, "y": 0, "z": 0 }, "endCm": { "x": -24, "y": 0, "z": 0 }, "radiusCm": 3.5 },
+    { "name": "몸체", "startCm": { "x": -22, "y": 0, "z": 2 }, "endCm": { "x": 20, "y": 0, "z": 2 }, "radiusCm": 3.5 },
+    { "name": "총열", "startCm": { "x": 20, "y": 0, "z": 2 }, "endCm": { "x": 52, "y": 0, "z": 2 }, "radiusCm": 1.5 },
+    { "name": "탄창", "startCm": { "x": -3, "y": 0, "z": -4 }, "endCm": { "x": -3, "y": 0, "z": -16 }, "radiusCm": 2 }
+  ],
+  "holds": [
+    { "name": "오른손 손잡이", "kind": "always", "bone": "hand_r", "boneOffsetCm": { "x": -9.9, "y": -0.3, "z": 3.2 }, "startCm": { "x": -16.7, "y": 3.1, "z": -3 }, "endCm": { "x": -16.7, "y": 3.1, "z": -3 }, "maxCm": 3 },
+    { "name": "왼손 총열 덮개", "kind": "release", "bone": "hand_l", "boneOffsetCm": { "x": 6.2, "y": -2.4, "z": 0 }, "startCm": { "x": 2, "y": 0, "z": 1 }, "endCm": { "x": 21, "y": 0, "z": 1 }, "radiusCm": 5.2, "maxCm": 3, "releaseCm": 12, "severity": "warning" },
+    { "name": "눈과 조준선", "kind": "always", "bone": "head", "boneOffsetCm": { "x": 8.93, "y": 9.07, "z": 3 }, "startCm": { "x": -60, "y": 0, "z": 10.5 }, "endCm": { "x": 0, "y": 0, "z": 10.5 }, "maxCm": 4, "severity": "warning", "clips": ["*_Aim", "*_Aim_*"] }
+  ],
+  "ignoredBones": ["hand_*", "index_*", "middle_*", "ring_*", "pinky_*", "thumb_*"]
+}

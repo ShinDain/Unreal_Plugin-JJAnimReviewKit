@@ -30,7 +30,8 @@ bool JJAnimReviewEngineCompat::CaptureSheet(UAnimSequence* Animation, const FJJR
 
 bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
     const FJJReviewCaptureSettings& Settings, const TArray<FJJReviewAnnotation>& Notes,
-    const FString& Filename, FString& Reason, const FJJReviewResolvedTargets* Targets)
+    const FString& Filename, FString& Reason, const FJJReviewResolvedTargets* Targets,
+    const TArray<FJJReviewWeapon>* WeaponSettings)
 {
     check(IsInGameThread());
     // A11: GUI-only public scene/capture/readback path. No recurring capture or asset writes.
@@ -71,6 +72,24 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
     if (!LoadBoneGroups(Animation, UserGroups, Groups, bMatched, GroupError))
     {
         Reason = TEXT("Sheet uses suffix colors; groups unavailable: ") + GroupError;
+    }
+    TArray<FJJReviewWeapon> LoadedWeapons;
+    if (!WeaponSettings)
+    {
+        FString WeaponError;
+        if (LoadWeaponSettings(LoadedWeapons, WeaponError))
+        {
+            FilterWeaponSettings(Animation, Animation->GetPathName(), LoadedWeapons);
+        }
+        else
+        {
+            if (!Reason.IsEmpty())
+            {
+                Reason += TEXT("\n");
+            }
+            Reason += TEXT("Weapon settings unavailable: ") + WeaponError;
+        }
+        WeaponSettings = &LoadedWeapons;
     }
     const TArray<int32> Frames = JJAnimReviewSheet::SelectFrames(Pose, Settings.FrameCount, Settings.Frames);
     const FJJReviewSheetLayout Layout = JJAnimReviewSheet::Layout(Frames.Num(), Settings.YawDegrees.Num(), Settings.CellSize);
@@ -164,6 +183,29 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
             }
         }
         AllBounds += FrameBounds;
+
+        // A71: fit the configured capsule extents in the same scene basis as the animated weapon.
+        for (const FJJReviewWeapon& Setting : *WeaponSettings)
+        {
+            const int32 Bone = Pose.BoneNames.IndexOfByKey(FName(*Setting.Bone));
+            if (!SceneFrame.MyPose.ComponentTransforms.IsValidIndex(Bone))
+            {
+                continue;
+            }
+            FTransform Basis = SceneFrame.MyPose.ComponentTransforms[Bone].ToTransform() * SceneFrame.MyComponent;
+            Basis.AddToTranslation(-FVector(Root.X, Root.Y, 0));
+            for (const FJJReviewWeaponShape& Shape : Setting.Shapes)
+            {
+                const FVector Radius(Shape.RadiusCm * Basis.GetScale3D().GetAbsMax());
+                const FVector Start = Basis.TransformPosition(JJAnimReviewTargets::Vector(Shape.StartCm));
+                const FVector End = Basis.TransformPosition(JJAnimReviewTargets::Vector(Shape.EndCm));
+                AllBounds += Start - Radius;
+                AllBounds += Start + Radius;
+                AllBounds += End - Radius;
+                AllBounds += End + Radius;
+            }
+        }
+
         if (Targets)
         {
             for (const auto& Box : Targets->Boxes)
@@ -191,6 +233,7 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
     const bool bSkinBonesAvailable = WeightedBones(Preview, SkinBones);
     const auto Segments = JJAnimReviewNotes::WeightedSegments(Pose.BoneNames, Pose.ParentIndices,
         bSkinBonesAvailable ? &SkinBones : nullptr);
+    TSet<FString> MissingWeaponMeshes;
     for (int32 Column = 0; Column < Frames.Num() && bSuccess; ++Column)
     {
         Meshes.Emplace(NewObject<UPoseableMeshComponent>());
@@ -223,6 +266,7 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
         TStrongObjectPtr<ULineBatchComponent> TargetLines;
         TArray<TStrongObjectPtr<UMeshComponent>> Weapons;
         TArray<TStrongObjectPtr<UPoseableMeshComponent>> Partners;
+        TSet<FString> ShownBoxMeshes;
         if (Targets && (!Targets->Boxes.IsEmpty() || !Targets->Partners.IsEmpty()))
         {
             TargetLines.Reset(NewObject<ULineBatchComponent>());
@@ -277,11 +321,41 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
                             Weapons.Emplace(Weapon);
                             Scene.AddComponent(Weapon, WeaponTransform);
                             Capture->ShowOnlyComponent(Weapon);
+                            ShownBoxMeshes.Add(Box.Box.Anchor.WeaponMesh);
                         }
                     }
                 }
             }
         }
+        for (const FJJReviewWeapon& Setting : *WeaponSettings)
+        {
+            const int32 Bone = Pose.BoneNames.IndexOfByKey(FName(*Setting.Bone));
+            if (!SceneFrame.MyPose.ComponentTransforms.IsValidIndex(Bone)
+                || ShownBoxMeshes.Contains(Setting.Mesh) || MissingWeaponMeshes.Contains(Setting.Mesh))
+            {
+                continue;
+            }
+
+            if (UMeshComponent* Weapon = CreateTargetWeapon(Setting.Mesh))
+            {
+                FTransform Transform = JJAnimReviewTargets::Offset(Setting.LocationCm, Setting.RotationDegrees)
+                    * SceneFrame.MyPose.ComponentTransforms[Bone].ToTransform() * SceneFrame.MyComponent;
+                Transform.AddToTranslation(-FVector(Root.X, Root.Y, 0));
+                Weapons.Emplace(Weapon);
+                Scene.AddComponent(Weapon, Transform);
+                Capture->ShowOnlyComponent(Weapon);
+            }
+            else
+            {
+                MissingWeaponMeshes.Add(Setting.Mesh);
+                if (!Reason.IsEmpty())
+                {
+                    Reason += TEXT("\n");
+                }
+                Reason += TEXT("Weapon mesh unavailable: ") + Setting.Mesh;
+            }
+        }
+
         Scene.GetWorld()->SendAllEndOfFrameUpdates();
         FlushRenderingCommands();
         for (int32 Row = 0; Row < Settings.YawDegrees.Num(); ++Row)

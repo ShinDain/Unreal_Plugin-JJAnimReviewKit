@@ -142,6 +142,7 @@ namespace JJAnimReviewNoteInputCompatPrivate
 void SJJAnimReviewNoteInput::Construct(const FArguments& Args)
 {
     Status = Args._Status;
+    Changed = Args._Changed;
     ChildSlot
     [
         SNew(SVerticalBox)
@@ -152,6 +153,14 @@ void SJJAnimReviewNoteInput::Construct(const FArguments& Args)
                 SAssignNew(TextBox, SMultiLineEditableTextBox)
                 .HintText(Args._HintText)
                 .AutoWrapText(true)
+                // A64: Slate may notify synchronously during a programmatic SetText.
+                .OnTextChanged_Lambda([this](const FText&)
+                {
+                    if (!bSettingText && Changed)
+                    {
+                        Changed();
+                    }
+                })
                 .OnKeyDownHandler_Lambda([this](const FGeometry&, const FKeyEvent& Event)
                 {
                     if (!Event.IsControlDown() || Event.GetKey() != EKeys::V)
@@ -207,6 +216,7 @@ FText SJJAnimReviewNoteInput::GetText() const
 
 void SJJAnimReviewNoteInput::SetText(const FText& Text)
 {
+    TGuardValue<bool> SettingText(bSettingText, true);
     TextBox->SetText(Text);
 }
 

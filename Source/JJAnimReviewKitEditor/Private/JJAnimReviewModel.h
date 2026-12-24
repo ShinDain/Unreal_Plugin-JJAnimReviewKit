@@ -21,6 +21,7 @@ namespace JJAnimReviewModel
     bool ProfileFromJson(const FString& Json, const FString& Skeleton, FJJReviewProfileSettings& Settings, FString& Error);
     bool ValidateBrief(const FJJReviewBrief& Brief, const FString& Asset, FString& Error);
     bool EqualBrief(const FJJReviewBrief& A, const FJJReviewBrief& B);
+    bool ValidateDrafts(const FJJReviewDrafts& Drafts, const FString& Asset, FString& Error);
     bool ValidateClip(const FJJReviewClipInfo& Clip, const FString& Asset, FString& Error);
     bool IsJointStandard(const FString& Value, bool bAllowAuto = false);
     const FString& ResolveJointStandard(const FJJReviewProfileSettings& Profile, const FJJReviewClipInfo& Clip);

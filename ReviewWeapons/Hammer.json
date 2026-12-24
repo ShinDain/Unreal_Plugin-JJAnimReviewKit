@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "망치",
+  "skeleton": "/Game/GASP/Characters/UEFN_Mannequin/Meshes/SK_UEFN_Mannequin.SK_UEFN_Mannequin",
+  "mesh": "/Game/Ter/Player/Animations/Combat/Hammer/Proxy/SM_Hammer_Proxy.SM_Hammer_Proxy",
+  "bone": "weapon_r",
+  "clips": ["/Game/Ter/Player/Animations/Combat/Hammer/*"],
+  "shapes": [
+    { "name": "자루", "startCm": { "x": -50, "y": 0, "z": 0 }, "endCm": { "x": 70, "y": 0, "z": 0 }, "radiusCm": 1.8 },
+    { "name": "머리", "startCm": { "x": 84, "y": 0, "z": -14 }, "endCm": { "x": 84, "y": 0, "z": 14 }, "radiusCm": 12 }
+  ],
+  "holds": [
+    { "name": "오른손 자루", "kind": "always", "bone": "hand_r", "boneOffsetCm": { "x": -8.6, "y": 3.9, "z": 0.2 }, "startCm": { "x": -50, "y": 0, "z": 0 }, "endCm": { "x": 70, "y": 0, "z": 0 }, "maxCm": 3 },
+    { "name": "왼손 자루", "kind": "release", "bone": "hand_l", "boneOffsetCm": { "x": 8.6, "y": -3.9, "z": -0.2 }, "startCm": { "x": -50, "y": 0, "z": 0 }, "endCm": { "x": 70, "y": 0, "z": 0 }, "maxCm": 3, "releaseCm": 12, "severity": "warning" }
+  ],
+  "ignoredBones": ["hand_*", "index_*", "middle_*", "ring_*", "pinky_*", "thumb_*"]
+}

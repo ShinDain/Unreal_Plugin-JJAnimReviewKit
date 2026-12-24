@@ -4,6 +4,23 @@
 
 ## 수정 루프
 
+작업 전에 같은 폴더의 열린 주석을 모두 읽는다. 사용자가 여러 클립에 공통인 지시를 한 클립에만 적을 수 있다. 다른 클립의 주석이라도 "공통", "모든 ○○ 동작"처럼 지금 클립에 해당하면 따르고, 어느 클립의 지시를 따랐는지 보고에 적는다.
+
+```powershell
+$Folder = '/Game/Ter/Player/Animations/Combat/Hammer/'
+Get-ChildItem 'Saved/JJAnimReview' -Directory | ForEach-Object {
+    $Take = Get-ChildItem $_.FullName -Directory -Filter 'take_*' | Where-Object { $_.Name -match '^take_\d+$' } | Sort-Object { [int]$_.Name.Substring(5) } | Select-Object -Last 1
+    if ($Take -and (Test-Path "$($Take.FullName)/review.json"))
+    {
+        $Review = Get-Content "$($Take.FullName)/review.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($Review.asset.StartsWith($Folder))
+        {
+            $Review.annotations | Where-Object { $_.status -eq 'open' } | ForEach-Object { "$($Review.asset.Split('.')[-1]) $($_.frame)-$($_.endFrame)f [$($_.author)] $($_.text) => $($_.reply)" }
+        }
+    }
+}
+```
+
 1. 결과를 **AnimSequence**로 준비한다. Control Rig·Sequencer로 작업했다면 먼저 AnimSequence로 내보낸 뒤 리뷰한다(Level Sequence 리뷰는 아직 없음).
 2. 커맨드렛으로 검사한다(사용자 없이 반복 가능, 렌더 불필요):
 
@@ -30,6 +47,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Assets="/Game/Anims
 
 - 검사 수치로 판정할 수 없고 사용자의 눈이 필요한 자세·타이밍, 두 요구가 충돌해 한쪽을 선택한 곳, 자신 없는 연결 구간에 남긴다. 작업 보고, 검사로 판정 가능한 문제, 스스로 고칠 수 있는 문제에는 남기지 않는다. 클립마다 보통 3개 이하로 한다.
 - 무엇을 어떻게 했는지 한 문장, 사용자가 무엇을 판단하면 되는지 한 문장을 쉬운 한글로 쓴다. 본 이름과 수치 대신 몸 부위와 동작을 말한다. 예를 들어 "버튼에 손이 닿게 하려고 상체를 조금 더 숙였습니다. 너무 구부정해 보이지 않는지 봐 주세요."
+- 사용자는 주석 탭의 **모든 클립의 확인 요청** 목록에서 질문을 읽고 차례로 답할 수 있다. 클립을 열기 전에도 질문의 뜻이 통하도록 어느 몸 부위나 동작을 확인할지, 사용자가 어떤 선택을 하면 되는지 적는다.
 - 작업 끝의 마지막 검사에 `-Notes`를 함께 준다. JSON은 임시 폴더에 UTF-8로 작성한다. 다른 인코딩이면 오류 없이 한글이 `?`로 깨져 저장되므로, Windows PowerShell의 `Set-Content`에는 `-Encoding utf8`을 붙이고 저장 뒤 review.md의 질문을 확인한다. 절대 경로 또는 프로젝트 폴더 기준 상대 경로를 사용할 수 있다. 시트가 필요하면 주석을 저장한 뒤 시트를 만든다.
 
 ```text
@@ -54,7 +72,9 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 - 탭에서 사용자가 답변을 저장하면 `review.md`의 이번 지적 또는 이전 지적에 "사용자 답변"으로 나온다. 사용자 주석과 같은 지시로 반영한다. "사용자 확인 대기"는 답을 기다리는 상태다. "사용자가 확인함"은 승인이므로 그 부분을 바꾸거나 다시 묻지 않는다. 확인된 요청은 새 테이크에 넘어오지 않으므로 새로 묻기 전에 이전 테이크의 `review.json`에서 `author: "ai"`인 주석을 확인한다.
 - AI는 자기 주석을 해결 처리하거나 reply를 쓰지 않는다.
 
-## 검사 13종 (기본 임계값, 프로필로 변경)
+- 에셋 폴더의 `draft.json`은 사용자가 아직 저장하지 않은 글이다. 사용자가 주석을 남겼다고 했는데 `review.md`에 없다면 그때만 확인하고, 쓰던 글이 있으면 사용자에게 저장을 요청한다. AI는 이 파일을 작업 지시로 사용하거나 수정하지 않는다.
+
+## 검사 14종 (기본 임계값, 프로필로 변경)
 
 | id | 내용 | 기본 |
 |---|---|---|
@@ -65,17 +85,20 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 | `joint_limits` | PhysicsAsset 제약 각도 초과(있을 때만, swing/twist 근사) | 5 deg 여유 |
 | `joint_range` | 기준 자세에서 측정한 관절·방향별 가동 범위 초과 | 추가 여유 0 deg |
 | `body_speed` | 부위·좌우별 가장 빠른 1/15초 평균 속도 | 150% 경고, 200% 설정 등급, 추가 여유 0%p |
+| `arm_still` | 0.4초 동안 몸은 크게 돌고 가슴 기준 팔 방향은 거의 고정됨 | 몸 120 deg 초과, 팔 5 deg 이하 (warning) |
 | `root_discontinuity` | 앞뒤 구간의 움직임을 고려한 루트 모션 위치 튐 초과분 | 10 cm |
 | `loop_mismatch` | 루프 에셋의 처음·끝 포즈 차이 | 2 cm |
 | `socket_drift` | 프로필에 지정한 소켓·본 쌍의 거리 변화 | 2 cm |
 | `limb_direction` | 팔꿈치·무릎의 로컬 굽힘 법선이 관절 축에서 벗어난 각도 | 60 deg (failed) |
-| `limb_flip` | 앞뒤 구간과 순변화를 고려한 팔꿈치·무릎 극 방향의 순간 뒤집힘(1/30초 기준) | 40 deg (failed) |
+| `limb_flip` | 팔은 가슴, 다리는 골반 기준으로 본 팔꿈치·무릎 극 방향의 순간 뒤집힘(1/30초 기준) | 40 deg (failed) |
 | `body_overlap` | 지정한 팔다리와 몸 도형의 겹침에서 기준 자세 겹침을 뺀 깊이 | 3 cm (warning, UEFN 마네킹 failed) |
 
-- 설정 우선순위는 `-Profile` DataAsset → 스켈레톤별 JSON → 본 이름 추정이다. 추정 결과에는 경고가 붙고 오탐일 수 있다. DataAsset 프로필은 직접 만들거나 저장하지 않는다. AI는 아래 설정 JSON을 작성할 수 있다. DataAsset 검사 목록에 `joint_range`·`body_speed`가 없으면 기본값으로 채우므로, 끄려면 항목을 지우지 말고 `bEnabled`를 false로 둔다.
+- 설정 우선순위는 `-Profile` DataAsset → 스켈레톤별 JSON → 본 이름 추정이다. 추정 결과에는 경고가 붙고 오탐일 수 있다. DataAsset 프로필은 직접 만들거나 저장하지 않는다. AI는 아래 설정 JSON을 작성할 수 있다. DataAsset에 `joint_range`·`body_speed`·`arm_still`이 없으면 메모리에서 기본값을 채운다. 이 검사들을 끄려면 `bEnabled`를 false로 둔다.
 - `joint_limits`는 PhysicsAsset 제약을 swing/twist로 근사하며 Free·Locked 축은 제외한다. 검사별 `severity`가 failed 또는 warning을 정한다. 추정 프로필의 joint_limits 기본값은 warning이다. 메시지의 axis·angle·limit·motion을 확인한다. UEFN 마네킹 설정에서는 정상 클립에도 경고가 많아 꺼 두었다(`Disabled by profile`). 그래서 이 스켈레톤에서는 쇄골과 어깨 돌림의 꺾임을 보는 검사가 없다.
 - limb_direction은 기준 자세 굽힘이 2도 이상인 팔다리의 가장 가까운 로컬 좌표축을 사용한다. 기준 굽힘이 15도 미만이면 클립에서 10도 넘게 굽힌 샘플로 부호를 정한다. 굽힘 35도 초과에서 임계 각도를 넘거나, 굽힘 10도 초과에서 임계값과 120도 중 큰 각도를 넘으면 지적한다. limb_flip은 양 샘플 굽힘이 20도 초과일 때 검사한다.
 - pop·pop_distance·root_discontinuity는 한 구간만 크게 움직여 그대로 남는 튐과 한 프레임만 벗어났다가 돌아오는 튐의 초과분을 측정한다. 회전은 짧은 쪽 회전 벡터를 사용하고 위치·회전 모두 원본 한 프레임 분량으로 환산한다. limb_flip도 앞뒤 변화량과 두 구간의 순변화를 비교하며 1/30초 기준을 유지한다. 원본 간격 절반 미만인 마지막 샘플 간격은 제외한다.
+- `limb_flip`은 팔에서 `spine_05`, 다리에서 `pelvis`의 회전을 뺀다. 기준 본이 빠진 팔다리는 컴포넌트 공간으로 검사한다.
+- `arm_still`의 Measured는 겹친 구간 안에서 0.4초 동안 몸이 가장 많이 돈 각도다. 해당 창의 팔 각도는 `review.json`의 `message`에서 확인한다. 위팔과 아래팔 방향을 재므로 손목 회전과 손가락 움직임은 반영되지 않는다. 총을 안고 구르는 등 의도적으로 팔을 고정한 클립은 `-Skip="arm_still:이유"`로 생략할 수 있다.
 - pop, pop_distance, limb_flip은 임계값의 절반 초과에서 warning, 임계값 초과에서 설정된 severity를 사용한다. pop_distance의 팔 기준은 찾은 upperarm과 모든 자손에 2배로 적용하며 쇄골은 기본 기준을 사용한다. root_discontinuity는 경고 단계를 추가하지 않는다.
 - 두 굽힘 검사는 upperarm/lowerarm/hand, thigh/calf/foot의 _l/_r 이름을 사용한다. 목·손목·발목의 꺾임은 `joint_range`에서 검사한다. body_overlap은 PhysicsAsset의 캡슐·구·상자를 근사하여 팔/다리와 지정 몸 본의 쌍을 확인한다. 보고의 with=는 상대 본이다. 옷·무기는 고려하지 않는다. 일부러 몸에 손을 대는 동작이라면 먼저 -Sources를 지정하고 필요하면 -Skip="body_overlap:의도된 접촉"으로 이유를 남긴다. 사용할 본·축·도형 쌍이 없으면 생략한다.
 - `bGroundFromClip`이 true이면 발 본별 클립 최저 Z와 수평 속도 상한 `EstimatedContactMaxHorizontalSpeedCmPerSecond`(기본 50cm/s)을 접지에 적용한다. 추정 프로필은 true다. false이면 설정된 바닥 높이와 수직 속도 기준을 쓴다.
@@ -114,6 +137,32 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 | 목 780 도/s | 최대 돌림 중앙값(출처 문헌 미확인) |
 | 위로 뛰어오름·몸 전체 회전·어깨·고관절·발목·발·기계 전체(남성의 2배) | 자료 없이 정한 임시값 |
 
+## 무기 검사와 설정
+
+스켈레톤과 클립 경로에 맞는 `ReviewWeapons/*.json`이 있으면 다음 검사와 `무기` 요약이 추가된다. 직전 테이크도 현재 무기 설정으로 검사하며 원본 비교에서는 무기 검사를 제외한다. `review.md`에서 사용자 주석부터 확인한 뒤 실패·경고를 읽는다. `review.json`의 개별 구간과 시트로 실제 접촉을 확인한다.
+
+1. `weapon_hold`는 손 본에 둔 점에서 손잡이 캡슐 표면까지의 거리를 cm로 보고한다. 항상 쥐는 구간에서는 손과 무기가 맞물리도록 손이나 무기 본을 고친다. `release`는 거리 `maxCm` 초과 `releaseCm` 미만이 0.1초 이상 이어질 때 지적한다. 의도적으로 놓는 동작은 이 구간에 어정쩡하게 머무르지 않는지 확인한다. 총 조준 클립의 눈과 조준선 거리에도 같은 검사 방식을 사용한다.
+2. `weapon_overlap`은 무기 캡슐이 몸의 PhysicsAsset 모양에 묻힌 깊이다. 기본 5cm 초과는 경고, 8cm 초과는 실패다. 무기 모양과 본 이름으로 접촉 위치를 찾은 뒤 손잡이 접촉을 유지하며 포즈를 조정한다.
+3. `weapon_floor`는 관통 검사와 같은 높이에서 무기 캡슐이 바닥 아래로 내려간 깊이다. 기본 3cm 초과는 경고다. 무기를 짚는 동작처럼 의도된 접촉은 `-Skip="weapon_floor:망치로 바닥을 짚는 동작"`으로 남긴다. 의도적으로 손을 놓아 `weapon_hold`를 생략할 때도 검사 이름과 이유를 남긴다. `attach_me` 대상에 붙는 클립에서는 발 관통 검사와 함께 무기 바닥 검사를 자동으로 생략한다.
+
+무기 모양은 캡슐 근사다. 1~2cm 차이로 고칠지 판단하기 어렵다면 시트를 확인한다. 이 검사의 범위는 점 거리와 캡슐 접촉이다. 손목 각도, 손가락 접촉, 리뷰 포즈에 빠진 60fps 원본 프레임, 무기끼리의 겹침은 다루지 않는다. 구간 번호는 리뷰 포즈의 `SourceFrame`이다.
+
+### ReviewWeapons v1 작성
+
+AI가 플러그인의 `ReviewWeapons/<이름>.json`을 작성한다. `Rifle.json`과 `Hammer.json`을 예제로 삼는다. `skeleton`은 스켈레톤, `mesh`는 StaticMesh 또는 SkeletalMesh의 오브젝트 경로다. 실제 메시의 길이·두께와 손잡이 위치를 재고, 무기가 붙는 `bone` 기준의 cm 좌표로 변환해 적는다.
+
+| 필드 | 값 |
+|---|---|
+| `schemaVersion`, `name` | 버전 `1`과 표시 이름 |
+| `skeleton`, `mesh`, `bone`, `clips` | 오브젝트 경로 두 개, 부착 본 이름, 클립 오브젝트 경로 와일드카드 목록 |
+| `locationCm`, `rotationDegrees` | 메시 표시 오프셋. 기본값은 0이며 회전은 x=Roll, y=Pitch, z=Yaw |
+| `shapes[]` | `name`, `startCm`, `endCm`, 양수 `radiusCm` |
+| `holds[]` | `name`, `kind` (`always` / `release`), 측정 본 `bone`, `startCm`, `endCm`. 선택 필드는 `boneOffsetCm` (기본 0, 측정 본 기준), `radiusCm` (0), `maxCm` (3), `releaseCm` (12), `severity` (`failed` 기본 / `warning`), `clips` (생략 또는 빈 목록이면 모든 일치 클립) |
+| `ignoredBones` | 몸 겹침에서 제외할 본 와일드카드. 기본값은 빈 목록 |
+| `overlapWarningCm`, `overlapFailCm`, `floorWarningCm` | 기본값 5, 8, 3cm |
+
+벡터는 `{"x": …, "y": …, "z": …}`로 적는다. `shapes`와 `holds`의 선분 좌표는 부착 본 기준이고 표시 오프셋은 검사에 적용하지 않는다. 클립과 본 와일드카드는 대소문자를 구분하지 않는다. 일치하는 설정을 모두 적용한다. 파일 간 무기 이름과 파일 안의 모양·홀드 이름은 각각 겹치지 않게 쓰고, 이름에 ` | `를 넣지 않는다. 무기 파일 하나라도 잘못되면 커맨드렛은 파일명·이유와 종료 코드 2를 반환한다.
+
 ## 클립 정보와 캐릭터별 설정
 
 모캡에서 새 AnimSequence를 만들었다면 첫 검사부터 원본을 지정한다. 예시는 PowerShell에서 실행한다. Git Bash에서는 /Game 경로의 자동 변환을 피하도록 `MSYS_NO_PATHCONV=1`을 설정한다.
@@ -125,7 +174,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 - `-Sources=none`으로 원본 목록을 비운다. 원본은 로드 가능한 AnimSequence이며 자기 자신을 가리킬 수 없다.
 - `-Loop=auto`는 에셋의 bLoop, `loop`는 항상 루프 검사, `oneshot`은 루프 검사 생략이다.
 - `-JointStandard=auto`는 프로필 기준을 사용한다. `none`은 `joint_range`와 `body_speed`를 함께 생략하며 `female`, `male`, `machine`은 두 검사에 적용할 클립 기준을 지정한다. 값은 대소문자를 구분하고, 잘못된 값은 저장 없이 종료 코드 2를 반환한다.
-- `-Skip=none`으로 끈 검사 목록을 비운다. 검사 ID마다 이유를 적는다.
+- `-Skip=none`으로 끈 검사 목록을 비운다. 검사 ID마다 이유를 적고 항목은 세미콜론(`;`)으로 나눈다. 쉼표 뒤에 알려진 검사 ID와 콜론이 이어지면 종료 코드 2를 반환한다. `pop:사격 반동, 의도됨`처럼 이유에 쓰는 일반 쉼표는 허용한다.
 - 각 값은 에셋 폴더(`-Output` 사용 시 해당 출력)의 `clip.json` v2에 저장된다. v1은 읽을 때 관절 기준에 `auto`를 채우고 다음 저장에서 v2가 된다. 인자를 생략하면 저장값을 유지한다. 콘솔·Python·툴바도 저장값을 사용한다. 파일은 커맨드렛으로 변경한다.
 - 설정 파일은 플러그인 `ReviewProfiles/<스켈레톤 이름>_<해시6>.json`이다. 해시는 소문자 스켈레톤 오브젝트 경로 UTF-8의 MD5 앞 6자리이며 이름의 영숫자 외 문자는 `_`로 바꾼다. `SK_UEFN_Mannequin_d70fe3.json`을 참고한다.
 

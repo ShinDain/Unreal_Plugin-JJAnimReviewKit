@@ -8,14 +8,19 @@
 #include "JJAnimReviewNotes.h"
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewNoteInput.h"
+#include "Containers/Ticker.h"
 #include "Widgets/Layout/SExpandableArea.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Editor.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "IAnimationEditor.h"
 #include "IPersonaToolkit.h"
 #include "IPersonaPreviewScene.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/Skeleton.h"
 #include "Animation/DebugSkelMeshComponent.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Engine/SkinnedAsset.h"
@@ -42,11 +47,45 @@
 #include "Widgets/Text/STextBlock.h"
 #include "UObject/StrongObjectPtr.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogJJAnimReviewDrafts, Log, All);
+
 namespace JJAnimReviewAnnotationWidgetCompatPrivate
 {
     const FName TabId(TEXT("JJAnimReview.Annotations"));
     TArray<TWeakPtr<SDockTab>> Tabs;
     TArray<TWeakPtr<FTabManager>> Managers;
+
+    bool OpenAnnotations(TWeakPtr<IAnimationEditor> Editor, const FJJReviewQuestion* Question);
+
+    TSharedPtr<IAnimationEditor> FindOrOpenAnimationEditor(UAnimSequence* Animation)
+    {
+        auto* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+        if (!Subsystem)
+        {
+            return nullptr;
+        }
+
+        IAssetEditorInstance* Instance = Subsystem->FindEditorForAsset(Animation, true);
+        if (!Instance && Subsystem->OpenEditorForAsset(Animation))
+        {
+            Instance = Subsystem->FindEditorForAsset(Animation, true);
+        }
+        // A68: this toolkit name identifies the engine's public IAnimationEditor interface.
+        if (!Instance || Instance->GetEditorName() != FName(TEXT("AnimationEditor")))
+        {
+            return nullptr;
+        }
+        auto* Toolkit = static_cast<IAnimationEditor*>(Instance);
+        return StaticCastSharedRef<IAnimationEditor>(Toolkit->AsShared());
+    }
+
+    struct FDraftInput
+    {
+        FString Asset;
+        FString Key;
+        FString BaseText;
+        bool bNeedsSave = false;
+    };
 
     class SAnnotations : public SCompoundWidget
     {
@@ -88,10 +127,6 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                                 if (TargetPanel.IsValid())
                                 {
                                     TargetPanel->Reload(true);
-                                }
-                                if (bBriefConflict)
-                                {
-                                    ShowBriefConflict();
                                 }
                                 return FReply::Handled();
                             })
@@ -185,6 +220,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     ]
                     + SScrollBox::Slot().AutoSize()
                     [
+                        BuildQuestions()
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
                         SNew(STextBlock)
                         .Text_Lambda([this]()
                         {
@@ -209,11 +248,23 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     ]
                     + SScrollBox::Slot().AutoSize()
                     [
+                        SAssignNew(DraftRows, SVerticalBox)
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
                         SAssignNew(Text, SJJAnimReviewNoteInput).HintText(FText::FromString(TEXT("주석 텍스트")))
                         .Status([this](const FString& Message)
                         {
                             Status->SetText(FText::FromString(Message));
                         })
+                        .Changed([this]()
+                        {
+                            DraftChanged(NoteDraft);
+                        })
+                    ]
+                    + SScrollBox::Slot().AutoSize()
+                    [
+                        BuildDraftNotice(false)
                     ]
                     + SScrollBox::Slot().AutoSize()
                     [
@@ -339,6 +390,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 }
             }
             Refresh();
+            ScanQuestions();
             TargetPanel->Reload(false);
         }
 
@@ -350,9 +402,21 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             }
         }
 
+        void Close()
+        {
+            DraftIssue.Reset();
+            FlushDrafts();
+            if (!DraftIssue.IsEmpty())
+            {
+                UE_LOG(LogJJAnimReviewDrafts, Warning, TEXT("%s"), *DraftIssue);
+                DraftIssue.Reset();
+            }
+            CloseTargets();
+        }
+
         virtual ~SAnnotations() override
         {
-            CloseTargets();
+            Close();
             RestoreWeight();
             StopDrawing();
             if (const auto Scene = BoundScene.Pin())
@@ -376,6 +440,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                             StartFrame = CurrentFrame();
                             FinishFrame = FMath::Max(StartFrame, FinishFrame);
                             bRangeFromSelection = false;
+                            DraftRangeChanged();
                             return FReply::Handled();
                         })
                     ]
@@ -389,6 +454,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                                 StartFrame = FinishFrame;
                             }
                             bRangeFromSelection = false;
+                            DraftRangeChanged();
                             return FReply::Handled();
                         })
                     ]
@@ -398,6 +464,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                         {
                             StartFrame = INDEX_NONE;
                             FinishFrame = INDEX_NONE;
+                            DraftRangeChanged();
                             bRangeFromSelection = false;
                             return FReply::Handled();
                         })
@@ -789,6 +856,383 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             Status->SetText(FText::FromString(TEXT("숨긴 기본 그룹을 복원했습니다.")));
         }
 
+        bool IsDraftDirty(const FDraftInput& Input, const SJJAnimReviewNoteInput& Widget) const
+        {
+            return !Input.Asset.IsEmpty() && !Widget.GetText().ToString().Equals(Input.BaseText, ESearchCase::CaseSensitive);
+        }
+
+        void DraftChanged(FDraftInput& Input)
+        {
+            if (Input.Asset.IsEmpty())
+            {
+                return;
+            }
+            Input.bNeedsSave = true;
+            if (!DraftTimer.IsValid())
+            {
+                // A64: one game-thread callback, scheduled from the first edit in a burst.
+                DraftTimer = FTSTicker::GetCoreTicker().AddTicker(
+                    FTickerDelegate::CreateSP(this, &SAnnotations::SaveDraftsDeferred), 1.0f);
+            }
+        }
+
+        void DraftRangeChanged()
+        {
+            if (IsDraftDirty(NoteDraft, *Text))
+            {
+                NoteDraft.bNeedsSave = true;
+            }
+        }
+
+        void CancelDraftTimer()
+        {
+            if (DraftTimer.IsValid())
+            {
+                FTSTicker::GetCoreTicker().RemoveTicker(DraftTimer);
+                DraftTimer.Reset();
+            }
+        }
+
+        bool SaveDraftsDeferred(float)
+        {
+            DraftTimer.Reset();
+            FlushDrafts();
+            ShowDraftIssue();
+            return false;
+        }
+
+        void ReportDraftIssue(const FString& Issue)
+        {
+            if (!Issue.IsEmpty())
+            {
+                DraftIssue = Issue;
+                Status->SetText(FText::FromString(Issue));
+            }
+        }
+
+        void ShowDraftIssue()
+        {
+            if (!DraftIssue.IsEmpty())
+            {
+                const FString Current = Status->GetText().ToString();
+                if (!Current.IsEmpty() && Current != DraftIssue)
+                {
+                    Status->SetText(FText::FromString(Current + TEXT("\n") + DraftIssue));
+                }
+                DraftIssue.Reset();
+            }
+        }
+
+        void SetCachedDraft(const FJJReviewDraft& Draft)
+        {
+            if (Draft.Text.IsEmpty())
+            {
+                Drafts.Remove(Draft.Key);
+            }
+            else
+            {
+                Drafts.Add(Draft.Key, Draft);
+            }
+        }
+
+        bool ForgetPendingDraft(const FString& DraftAsset, const FString& Key)
+        {
+            if (auto* Records = PendingDrafts.Find(DraftAsset))
+            {
+                const bool bRemoved = Records->Remove(Key) > 0;
+                if (Records->IsEmpty())
+                {
+                    PendingDrafts.Remove(DraftAsset);
+                }
+                return bRemoved;
+            }
+            return false;
+        }
+
+        bool PersistDraft(const FString& DraftAsset, const FJJReviewDraft& Draft, bool bKeepForRetry)
+        {
+            FString Error;
+            const bool bSaved = JJAnimReviewService::SaveDraft(DraftAsset, Draft, Error);
+            ReportDraftIssue(Error);
+            if (bSaved)
+            {
+                ForgetPendingDraft(DraftAsset, Draft.Key);
+            }
+            else if (bKeepForRetry)
+            {
+                PendingDrafts.FindOrAdd(DraftAsset).Add(Draft.Key, Draft);
+            }
+            if ((bSaved || bKeepForRetry) && DraftAsset == Asset)
+            {
+                SetCachedDraft(Draft);
+            }
+            return bSaved;
+        }
+
+        bool FlushDraftInput(FDraftInput& Input, const SJJAnimReviewNoteInput& Widget, bool bSwitching)
+        {
+            if (!Input.bNeedsSave)
+            {
+                return true;
+            }
+            FJJReviewDraft Draft;
+            Draft.Key = Input.Key;
+            Draft.BaseText = Input.BaseText;
+            const FString CurrentText = Widget.GetText().ToString();
+            if (!CurrentText.Equals(Input.BaseText, ESearchCase::CaseSensitive))
+            {
+                Draft.Text = CurrentText;
+            }
+            if (&Input == &NoteDraft && StartFrame != INDEX_NONE)
+            {
+                Draft.StartFrame = StartFrame;
+                Draft.EndFrame = FMath::Max(StartFrame, FinishFrame);
+            }
+
+            const bool bSaved = PersistDraft(Input.Asset, Draft, bSwitching);
+            Input.bNeedsSave = !bSaved;
+            return bSaved;
+        }
+
+        void RetryPendingDrafts(const FString& NextAsset, const FString& FailedAsset)
+        {
+            for (auto AssetIt = PendingDrafts.CreateIterator(); AssetIt; ++AssetIt)
+            {
+                if (AssetIt.Key() == NextAsset || AssetIt.Key() == FailedAsset)
+                {
+                    continue;
+                }
+                auto& Records = AssetIt.Value();
+                bool bSavedText = true;
+                // Preserve the old key on disk until its replacement has been written.
+                for (const bool bRemove : { false, true })
+                {
+                    if (bRemove && !bSavedText)
+                    {
+                        break;
+                    }
+                    for (auto DraftIt = Records.CreateIterator(); DraftIt; ++DraftIt)
+                    {
+                        if (DraftIt.Value().Text.IsEmpty() != bRemove)
+                        {
+                            continue;
+                        }
+                        FString Error;
+                        if (JJAnimReviewService::SaveDraft(AssetIt.Key(), DraftIt.Value(), Error))
+                        {
+                            DraftIt.RemoveCurrent();
+                        }
+                        else
+                        {
+                            bSavedText = false;
+                        }
+                        ReportDraftIssue(Error);
+                    }
+                }
+                if (Records.IsEmpty())
+                {
+                    AssetIt.RemoveCurrent();
+                }
+            }
+        }
+
+        bool FlushDrafts(bool bSwitching = false, const FString& NextAsset = FString())
+        {
+            CancelDraftTimer();
+            const bool bNoteSaved = !Text || FlushDraftInput(NoteDraft, *Text, bSwitching);
+            const bool bBriefSaved = !BriefInput || FlushDraftInput(BriefDraft, *BriefInput, bSwitching);
+            RetryPendingDrafts(NextAsset, bNoteSaved && bBriefSaved ? FString() : Asset);
+            return bNoteSaved && bBriefSaved;
+        }
+
+        void LoadDrafts()
+        {
+            if (Asset.IsEmpty())
+            {
+                Drafts.Reset();
+                return;
+            }
+            FJJReviewDrafts Read;
+            FString Error;
+            if (JJAnimReviewService::ReadDrafts(Asset, Read, Error))
+            {
+                Drafts.Reset();
+                for (const FJJReviewDraft& Draft : Read.Drafts)
+                {
+                    SetCachedDraft(Draft);
+                }
+            }
+            if (const auto* Records = PendingDrafts.Find(Asset))
+            {
+                for (const auto& Record : *Records)
+                {
+                    SetCachedDraft(Record.Value);
+                }
+            }
+            ReportDraftIssue(Error);
+        }
+
+        void RestoreNoteDraft(const FJJReviewDraft& Draft, bool bFromSelection)
+        {
+            NoteDraft.Key = Draft.Key;
+            NoteDraft.bNeedsSave = ForgetPendingDraft(NoteDraft.Asset, Draft.Key);
+            Text->SetText(FText::FromString(Draft.Text));
+            StartFrame = Draft.StartFrame;
+            FinishFrame = Draft.EndFrame;
+            bRangeFromSelection = bFromSelection;
+        }
+
+        bool RestoreNewDraft()
+        {
+            if (const FJJReviewDraft* Draft = Drafts.Find(FString()))
+            {
+                RestoreNoteDraft(*Draft, false);
+                Status->SetText(FText::FromString(TEXT("지난번에 쓰던 글을 되살렸습니다. 본 선택과 붙이지 않은 이미지는 다시 넣어 주세요.")));
+                return true;
+            }
+            return false;
+        }
+
+        void ContinueDraft(const FString& Key)
+        {
+            if (!FlushDrafts())
+            {
+                ShowDraftIssue();
+                return;
+            }
+            if (const FJJReviewDraft* Draft = Drafts.Find(Key))
+            {
+                ResetInput();
+                RestoreNoteDraft(*Draft, false);
+                ShowAttachments();
+                SyncDrawing();
+            }
+            RebuildDraftRows();
+            ShowDraftIssue();
+        }
+
+        void RebuildDraftRows()
+        {
+            DraftRows->ClearChildren();
+            TArray<FString> Keys;
+            Drafts.GetKeys(Keys);
+            Keys.Sort();
+            for (const FString& Key : Keys)
+            {
+                if (Key == TEXT("brief") || Key == NoteDraft.Key)
+                {
+                    continue;
+                }
+                if (!Key.IsEmpty() && (!bLoaded || Bundle.Annotations.ContainsByPredicate([&](const FJJReviewAnnotation& Note)
+                {
+                    return Note.AnnotationId == Key;
+                })))
+                {
+                    continue;
+                }
+                const FString Preview = Drafts.FindChecked(Key).Text.Left(30).Replace(TEXT("\n"), TEXT(" "));
+                DraftRows->AddSlot().AutoHeight()
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1)
+                    [
+                        SNew(STextBlock).Text(FText::FromString(Preview))
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("이어 쓰기"))).OnClicked_Lambda([this, Key]()
+                        {
+                            ContinueDraft(Key);
+                            return FReply::Handled();
+                        })
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("버리기"))).OnClicked_Lambda([this, Key]()
+                        {
+                            FJJReviewDraft Removal;
+                            Removal.Key = Key;
+                            if (PersistDraft(Asset, Removal, false))
+                            {
+                                RebuildDraftRows();
+                            }
+                            ShowDraftIssue();
+                            return FReply::Handled();
+                        })
+                    ]
+                ];
+            }
+        }
+
+        void ClearSavedDraft(FDraftInput& Input)
+        {
+            FJJReviewDraft Removal;
+            Removal.Key = Input.Key;
+            PersistDraft(Input.Asset, Removal, true);
+            Input.bNeedsSave = false;
+            if (!NoteDraft.bNeedsSave && !BriefDraft.bNeedsSave)
+            {
+                CancelDraftTimer();
+            }
+        }
+
+        void RestoreStoredRange()
+        {
+            const auto* Note = Bundle.Annotations.FindByPredicate([this](const FJJReviewAnnotation& Item)
+            {
+                return Item.AnnotationId == NoteDraft.Key;
+            });
+            StartFrame = Note ? Note->Frame : INDEX_NONE;
+            FinishFrame = Note ? JJAnimReviewNotes::EndFrame(*Note) : INDEX_NONE;
+            bRangeFromSelection = Note != nullptr;
+        }
+
+        TSharedRef<SWidget> BuildDraftNotice(bool bBrief)
+        {
+            return SNew(SHorizontalBox)
+                .Visibility_Lambda([this, bBrief]()
+                {
+                    const FDraftInput& Input = bBrief ? BriefDraft : NoteDraft;
+                    const auto& Widget = bBrief ? BriefInput : Text;
+                    return Widget && IsDraftDirty(Input, *Widget) ? EVisibility::Visible : EVisibility::Collapsed;
+                })
+                + SHorizontalBox::Slot().FillWidth(1)
+                [
+                    SNew(STextBlock).AutoWrapText(true)
+                    .Text(FText::FromString(TEXT("아직 저장하지 않은 글입니다(임시 보관 중). 저장해야 AI가 볼 수 있습니다.")))
+                ]
+                + SHorizontalBox::Slot().AutoWidth()
+                [
+                    SNew(SButton).Text(FText::FromString(TEXT("쓰던 글 버리기"))).OnClicked_Lambda([this, bBrief]()
+                    {
+                        FDraftInput& Input = bBrief ? BriefDraft : NoteDraft;
+                        const auto& Widget = bBrief ? BriefInput : Text;
+                        FJJReviewDraft Removal;
+                        Removal.Key = Input.Key;
+                        if (PersistDraft(Input.Asset, Removal, false))
+                        {
+                            Widget->SetText(FText::FromString(Input.BaseText));
+                            Input.bNeedsSave = false;
+                            if (!NoteDraft.bNeedsSave && !BriefDraft.bNeedsSave)
+                            {
+                                CancelDraftTimer();
+                            }
+                            if (bBrief)
+                            {
+                                RefreshBrief();
+                            }
+                            else
+                            {
+                                RestoreStoredRange();
+                            }
+                            RebuildDraftRows();
+                        }
+                        ShowDraftIssue();
+                        return FReply::Handled();
+                    })
+                ];
+        }
+
         TSharedRef<SWidget> BuildBrief()
         {
             return SNew(SExpandableArea).InitiallyCollapsed(false)
@@ -806,6 +1250,14 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                         {
                             Status->SetText(FText::FromString(Message));
                         })
+                        .Changed([this]()
+                        {
+                            DraftChanged(BriefDraft);
+                        })
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        BuildDraftNotice(true)
                     ]
                     + SVerticalBox::Slot().AutoHeight().MaxHeight(100)
                     [
@@ -827,38 +1279,47 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             Status->SetText(FText::FromString(TEXT("파일의 클립 방향이 바뀌었습니다. 저장하면 지금 쓰는 글로 덮어씁니다.")));
         }
 
-        void RefreshBrief()
+        void RefreshBrief(bool bRestoreDraft = false)
         {
             bBriefConflict = false;
-            const bool bChanged = BriefAsset != Asset;
-            if (bChanged)
+            if (bRestoreDraft)
             {
-                BriefAsset = Asset;
+                BriefDraft = FDraftInput{Asset, TEXT("brief"), FString()};
                 BriefExpected = FJJReviewBrief();
                 BriefInput->SetText(FText::GetEmpty());
                 BriefInput->ClearImages();
             }
-            const FString ExpectedText = BriefExpected.Text.Replace(TEXT("\r\n"), TEXT("\n"));
-            const bool bDirty = !bChanged && !BriefInput->GetText().ToString().Equals(ExpectedText, ESearchCase::CaseSensitive);
+            const bool bDirty = IsDraftDirty(BriefDraft, *BriefInput);
             FJJReviewBrief Read;
             FString Error;
             bBriefLoaded = !Asset.IsEmpty() && JJAnimReviewService::ReadBrief(Asset, Read, Error);
             if (bBriefLoaded)
             {
-                bBriefConflict = bDirty && !Read.Text.Replace(TEXT("\r\n"), TEXT("\n")).Equals(ExpectedText, ESearchCase::CaseSensitive);
                 BriefExpected = MoveTemp(Read);
-                if (bBriefConflict)
-                {
-                    ShowBriefConflict();
-                }
+                const FString StoredText = BriefExpected.Text.Replace(TEXT("\r\n"), TEXT("\n"));
+                bBriefConflict = bDirty && !StoredText.Equals(BriefDraft.BaseText, ESearchCase::CaseSensitive);
                 if (!bDirty)
                 {
-                    BriefInput->SetText(FText::FromString(BriefExpected.Text));
+                    BriefDraft.BaseText = StoredText;
+                    BriefInput->SetText(FText::FromString(StoredText));
                 }
             }
             else if (!Error.IsEmpty())
             {
                 Status->SetText(FText::FromString(Error));
+            }
+            if (bRestoreDraft)
+            {
+                if (const FJJReviewDraft* Draft = Drafts.Find(BriefDraft.Key))
+                {
+                    bBriefConflict = bBriefLoaded && !BriefDraft.BaseText.Equals(Draft->BaseText, ESearchCase::CaseSensitive);
+                    if (!bBriefLoaded)
+                    {
+                        BriefDraft.BaseText = Draft->BaseText;
+                    }
+                    BriefDraft.bNeedsSave = ForgetPendingDraft(Asset, BriefDraft.Key);
+                    BriefInput->SetText(FText::FromString(Draft->Text));
+                }
             }
             ShowBriefAttachments();
         }
@@ -913,7 +1374,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         void SaveBrief(const FString& RemoveImage)
         {
             const UAnimSequence* Anim = Animation();
-            if (!bBriefLoaded || !Anim || Anim->GetPathName() != BriefAsset)
+            if (!bBriefLoaded || !Anim || Anim->GetPathName() != BriefDraft.Asset || BriefDraft.Asset != Asset)
             {
                 Status->SetText(FText::FromString(TEXT("클립 방향을 새로고침하세요.")));
                 return;
@@ -930,7 +1391,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 Next.Text = BriefInput->GetText().ToString();
             }
             FString Error;
-            if (!JJAnimReviewService::SaveBrief(BriefAsset, BriefExpected, Next,
+            if (!JJAnimReviewService::SaveBrief(BriefDraft.Asset, BriefExpected, Next,
                 bRemove ? NoImages : BriefInput->GetImages(), Error))
             {
                 Status->SetText(FText::FromString(Error));
@@ -938,6 +1399,8 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             }
             if (!bRemove)
             {
+                ClearSavedDraft(BriefDraft);
+                BriefDraft.BaseText = Next.Text;
                 BriefInput->ClearImages();
                 BriefExpected.Text = Next.Text;
             }
@@ -946,10 +1409,16 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             {
                 Status->SetText(FText::FromString(Error.IsEmpty() ? TEXT("클립 방향을 저장했습니다.") : Error));
             }
+            if (bBriefConflict)
+            {
+                ShowBriefConflict();
+            }
+            ShowDraftIssue();
         }
 
         void ResetInput()
         {
+            NoteDraft = FDraftInput{Asset, FString(), FString()};
             Text->SetText(FText::GetEmpty());
             Text->ClearImages();
             Direction->SetSelectedItem(Directions[0]);
@@ -959,6 +1428,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             bRangeFromSelection = false;
             Selected = FJJReviewAnnotation();
             PendingSelectionId.Reset();
+            LastAnsweredQuestion.Reset();
         }
 
         void ShowAttachments()
@@ -982,25 +1452,57 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                         SNew(SButton).Text(FText::FromString(TEXT("첨부 해제"))).OnClicked_Lambda([this, Image]()
                         {
                             auto Note = Selected;
-                            const int32 Index = Bundle.Annotations.IndexOfByPredicate([&](const FJJReviewAnnotation& Item)
+                            if (!FlushDrafts())
                             {
-                                return Item.AnnotationId == Note.AnnotationId;
-                            });
+                                ShowDraftIssue();
+                                return FReply::Handled();
+                            }
                             Note.Images.Remove(Image);
                             FString Error;
+                            FString SavedId;
                             const FString Operation = Note.Author == TEXT("ai") ? TEXT("reply") : TEXT("update");
-                            if (JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Note, Operation, Error))
+                            if (JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Note, Operation, Error, &SavedId))
                             {
-                                Refresh(Note.Author == TEXT("ai") ? INDEX_NONE : Index);
+                                if (SavedId != Note.AnnotationId)
+                                {
+                                    MoveDraftKey(Note.AnnotationId, SavedId);
+                                    Selected.AnnotationId = SavedId;
+                                }
+                                Refresh();
                             }
                             else
                             {
                                 Status->SetText(FText::FromString(Error));
+                                ShowDraftIssue();
                             }
                             return FReply::Handled();
                         })
                     ]
                 ];
+            }
+        }
+
+        void MoveDraftKey(const FString& OldKey, const FString& NewKey)
+        {
+            if (const FJJReviewDraft* Existing = Drafts.Find(OldKey))
+            {
+                FJJReviewDraft Moved = *Existing;
+                Moved.Key = NewKey;
+                FJJReviewDraft Removal;
+                Removal.Key = OldKey;
+                if (PersistDraft(Asset, Moved, true))
+                {
+                    PersistDraft(Asset, Removal, true);
+                }
+                else
+                {
+                    PendingDrafts.FindOrAdd(Asset).Add(OldKey, Removal);
+                    SetCachedDraft(Removal);
+                }
+            }
+            if (NoteDraft.Asset == Asset && NoteDraft.Key == OldKey)
+            {
+                NoteDraft.Key = NewKey;
             }
         }
 
@@ -1274,16 +1776,348 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             return Scene ? Cast<UAnimSequence>(Scene->GetPreviewAnimationAsset()) : nullptr;
         }
 
-        void Refresh(int32 AttachmentIndex = INDEX_NONE)
+        TSharedRef<SWidget> BuildQuestions()
+        {
+            return SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+                    [
+                        SNew(STextBlock)
+                        .Text(FText::FromString(TEXT("모든 클립의 확인 요청 (없음)")))
+                        .Visibility_Lambda([this]()
+                        {
+                            return Questions.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                    ]
+                    + SHorizontalBox::Slot().FillWidth(1)
+                    [
+                        SNew(SButton)
+                        .HAlign(HAlign_Left)
+                        .Visibility_Lambda([this]()
+                        {
+                            return Questions.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+                        })
+                        .OnClicked_Lambda([this]()
+                        {
+                            bQuestionsExpanded = !bQuestionsExpanded;
+                            if (bQuestionsExpanded)
+                            {
+                                ScanQuestions();
+                            }
+                            else
+                            {
+                                RebuildQuestions();
+                            }
+                            return FReply::Handled();
+                        })
+                        [
+                            SAssignNew(QuestionHeader, STextBlock)
+                        ]
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("다음")))
+                        .Visibility_Lambda([this]()
+                        {
+                            return Questions.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+                        })
+                        .OnClicked_Lambda([this]()
+                        {
+                            const FJJReviewQuestion* Last = LastAnsweredQuestion.IsSet() ? &LastAnsweredQuestion.GetValue() : nullptr;
+                            const int32 Index = JJAnimReviewService::NextQuestion(Questions, Asset, Selected.AnnotationId, Last);
+                            if (Index != INDEX_NONE)
+                            {
+                                GoToQuestion(Questions[Index]);
+                            }
+                            return FReply::Handled();
+                        })
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("새로고침")))
+                        .OnClicked_Lambda([this]()
+                        {
+                            ScanQuestions();
+                            return FReply::Handled();
+                        })
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SBox).HeightOverride(160)
+                    .Visibility_Lambda([this]()
+                    {
+                        return bQuestionsExpanded && !Questions.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+                    })
+                    [
+                        SAssignNew(QuestionRows, SScrollBox)
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SAssignNew(QuestionReadIssues, STextBlock)
+                ];
+        }
+
+        void ScanQuestions()
+        {
+            FString Error;
+            if (!JJAnimReviewService::ReadQuestions(Questions, UnreadableQuestions, Error))
+            {
+                Status->SetText(FText::FromString(Error));
+            }
+            RebuildQuestions();
+        }
+
+        void ReplaceCurrentQuestions()
+        {
+            Questions.RemoveAll([this](const FJJReviewQuestion& Question)
+            {
+                return Question.Asset.Equals(Bundle.Asset, ESearchCase::IgnoreCase);
+            });
+            if (JJAnimReviewEngineCompat::AnimationPackageExists(Bundle.Asset))
+            {
+                JJAnimReviewService::AppendQuestions(Bundle, Questions);
+            }
+            JJAnimReviewService::SortQuestions(Questions);
+            RebuildQuestions();
+        }
+
+        void RebuildQuestions()
+        {
+            QuestionRows->ClearChildren();
+            if (Questions.IsEmpty())
+            {
+                bQuestionsExpanded = false;
+            }
+
+            TSet<FString> Clips;
+            for (const FJJReviewQuestion& Question : Questions)
+            {
+                Clips.Add(Question.Asset);
+            }
+            QuestionHeader->SetText(FText::FromString(FString::Printf(
+                TEXT("%s 모든 클립의 확인 요청 (%d개 · 클립 %d개)"),
+                bQuestionsExpanded ? TEXT("▾") : TEXT("▸"), Questions.Num(), Clips.Num())));
+
+            QuestionReadIssues->SetVisibility(UnreadableQuestions > 0 ? EVisibility::Visible : EVisibility::Collapsed);
+            if (UnreadableQuestions > 0)
+            {
+                QuestionReadIssues->SetText(FText::FromString(FString::Printf(
+                    TEXT("읽지 못한 기록 %d개"), UnreadableQuestions)));
+            }
+            if (!bQuestionsExpanded)
+            {
+                return;
+            }
+
+            for (const FJJReviewQuestion& Question : Questions)
+            {
+                const FJJReviewAnnotation& Item = Question.Annotation;
+                const int32 End = JJAnimReviewNotes::EndFrame(Item);
+                const FString Range = End == Item.Frame
+                    ? FString::Printf(TEXT("%df"), Item.Frame)
+                    : FString::Printf(TEXT("%d–%df"), Item.Frame, End);
+                const FString Clip = FPackageName::ObjectPathToObjectName(Question.Asset);
+                const FString Label = FString::Printf(TEXT("%s · %s\n%s"), *Clip, *Range, *Item.Text);
+                QuestionRows->AddSlot()
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1)
+                    [
+                        SNew(SButton)
+                        .ButtonColorAndOpacity_Lambda([this, Question]()
+                        {
+                            return Question.Asset.Equals(Asset, ESearchCase::IgnoreCase)
+                                && Question.Annotation.AnnotationId == Selected.AnnotationId
+                                ? FLinearColor(0.25f, 0.5f, 0.8f) : FLinearColor::White;
+                        })
+                        .OnClicked_Lambda([this, Question]()
+                        {
+                            GoToQuestion(Question);
+                            return FReply::Handled();
+                        })
+                        [
+                            SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(Label))
+                        ]
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)
+                    [
+                        SNew(SButton).Text(FText::FromString(TEXT("괜찮음")))
+                        .OnClicked_Lambda([this, Question]()
+                        {
+                            ResolveQuestion(Question);
+                            return FReply::Handled();
+                        })
+                    ]
+                ];
+            }
+        }
+
+        void QuestionUnavailable(const FString& Reason)
+        {
+            ScanQuestions();
+            Status->SetText(FText::FromString(Reason));
+        }
+
+        void GoToQuestion(FJJReviewQuestion Question)
+        {
+            if (!FlushDrafts())
+            {
+                ShowDraftIssue();
+                return;
+            }
+            if (Question.Asset.Equals(Asset, ESearchCase::IgnoreCase))
+            {
+                ReceiveQuestion(MoveTemp(Question));
+                return;
+            }
+
+            FString Error;
+            UAnimSequence* Target = JJAnimReviewEngineCompat::LoadAnimation(Question.Asset, Error);
+            if (!Target)
+            {
+                QuestionUnavailable(TEXT("클립을 열 수 없습니다. ") + Error);
+                return;
+            }
+
+            const auto Current = Editor.Pin();
+            const USkeleton* Skeleton = Current ? Current->GetPersonaToolkit()->GetSkeleton() : nullptr;
+            // A67: mirror PersonaToolkit's compatibility check before switching.
+            if (Skeleton && Target->GetSkeleton() && Skeleton->IsCompatibleForEditor(Target->GetSkeleton()))
+            {
+                Current->SetAnimationAsset(Target);
+                if (Animation() == Target)
+                {
+                    if (!Asset.Equals(Question.Asset, ESearchCase::IgnoreCase))
+                    {
+                        Refresh();
+                    }
+                    ReceiveQuestion(MoveTemp(Question));
+                    return;
+                }
+            }
+
+            if (!OpenAnnotations(FindOrOpenAnimationEditor(Target), &Question))
+            {
+                QuestionUnavailable(TEXT("클립의 리뷰 주석 탭을 열 수 없습니다. ") + Question.Asset);
+            }
+        }
+
+        void ReceiveQuestion(FJJReviewQuestion Question)
+        {
+            if (bRefreshing)
+            {
+                PendingQuestion = MoveTemp(Question);
+                return;
+            }
+
+            const UAnimSequence* Current = Animation();
+            if (!Current || !Current->GetPathName().Equals(Question.Asset, ESearchCase::IgnoreCase))
+            {
+                QuestionUnavailable(TEXT("요청의 클립이 이 창에 열리지 않았습니다. ") + Question.Asset);
+                return;
+            }
+
+            // Validate against the saved review even if the tab already shows this clip.
+            FJJReviewBundle Latest;
+            TArray<FJJReviewBundle> Retained;
+            FString Error;
+            if (!JJAnimReviewService::ReadLatest(Question.Asset, Latest, Retained, Error))
+            {
+                QuestionUnavailable(Error);
+                return;
+            }
+            const auto FindPending = [&Question](const FJJReviewAnnotation& Item)
+            {
+                return Item.AnnotationId == Question.Annotation.AnnotationId && JJAnimReviewNotes::IsPendingAI(Item);
+            };
+            const FJJReviewAnnotation* Item = Latest.Annotations.FindByPredicate(FindPending);
+            if (!Item)
+            {
+                QuestionUnavailable(TEXT("답변·해결 또는 새 테이크로 이 요청은 더 이상 대기 중이 아닙니다."));
+                return;
+            }
+
+            if (!bLoaded || !Asset.Equals(Question.Asset, ESearchCase::IgnoreCase)
+                || Bundle.Take != Latest.Take || Bundle.ContentId != Latest.ContentId
+                || !Bundle.Annotations.ContainsByPredicate(FindPending))
+            {
+                Refresh();
+                Item = Bundle.Annotations.FindByPredicate(FindPending);
+                if (!bLoaded || !Asset.Equals(Question.Asset, ESearchCase::IgnoreCase) || !Item)
+                {
+                    QuestionUnavailable(TEXT("클립의 최신 리뷰에서 대기 중인 요청을 읽지 못했습니다."));
+                    return;
+                }
+            }
+            Select(*Item);
+        }
+
+        void SelectPendingQuestion()
+        {
+            if (PendingQuestion.IsSet())
+            {
+                FJJReviewQuestion Question = MoveTemp(PendingQuestion.GetValue());
+                PendingQuestion.Reset();
+                ReceiveQuestion(MoveTemp(Question));
+            }
+        }
+
+        void ResolveQuestion(FJJReviewQuestion Question)
+        {
+            if (Question.Asset.Equals(Asset, ESearchCase::IgnoreCase))
+            {
+                Write(TEXT("resolve"), false, &Question.Annotation);
+                return;
+            }
+
+            // Another animation editor may have answered this request since the last scan.
+            FJJReviewBundle Latest;
+            TArray<FJJReviewBundle> Retained;
+            FString Error;
+            if (!JJAnimReviewService::ReadLatest(Question.Asset, Latest, Retained, Error))
+            {
+                QuestionUnavailable(Error);
+                return;
+            }
+            if (!Latest.Annotations.ContainsByPredicate([&Question](const FJJReviewAnnotation& Item)
+                {
+                    return Item.AnnotationId == Question.Annotation.AnnotationId && JJAnimReviewNotes::IsPendingAI(Item);
+                }))
+            {
+                QuestionUnavailable(TEXT("답변·해결 또는 새 테이크로 이 요청은 더 이상 대기 중이 아닙니다."));
+                return;
+            }
+            if (!JJAnimReviewService::EditAnnotation(Question.Asset, Question.ContentId, Question.Annotation, TEXT("resolve"), Error))
+            {
+                Status->SetText(FText::FromString(Error));
+                return;
+            }
+            Questions.RemoveAll([&Question](const FJJReviewQuestion& Candidate)
+            {
+                return Candidate.Asset.Equals(Question.Asset, ESearchCase::IgnoreCase)
+                    && Candidate.Annotation.AnnotationId == Question.Annotation.AnnotationId;
+            });
+            RebuildQuestions();
+        }
+
+        void Refresh()
         {
             const FString WeightGroup = bPaintSelection && ChosenGroup.IsValid() ? *ChosenGroup : FString();
             const FString PreviousAsset = Asset;
             UAnimSequence* Anim = Animation();
-            Asset = Anim ? Anim->GetPathName() : FString();
-            if (Asset != PreviousAsset)
+            const FString NextAsset = Anim ? Anim->GetPathName() : FString();
+            const bool bChangedAsset = NextAsset != PreviousAsset;
+            if (bChangedAsset)
             {
+                FlushDrafts(true, NextAsset);
+                Asset = NextAsset;
+                Drafts.Reset();
                 ResetInput();
-                AttachmentIndex = INDEX_NONE;
+                LoadDrafts();
             }
             const FString SelectedId = Selected.AnnotationId.IsEmpty() ? PendingSelectionId : Selected.AnnotationId;
             bRefreshing = true;
@@ -1303,7 +2137,8 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 Status->SetText(FText::FromString(Error.IsEmpty() ? TEXT("Open an AnimSequence.") : Error));
                 bRefreshing = false;
                 LoadGhost();
-                RefreshBrief();
+                FinishDraftRefresh(bChangedAsset);
+                SelectPendingQuestion();
                 return;
             }
             bLoaded = true;
@@ -1315,10 +2150,6 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             if (Restored)
             {
                 Selected = *Restored;
-            }
-            else if (Bundle.Annotations.IsValidIndex(AttachmentIndex))
-            {
-                Selected = Bundle.Annotations[AttachmentIndex];
             }
             ShowAttachments();
             LastFrames.Reset();
@@ -1414,7 +2245,10 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                             return FReply::Handled();
                         })
                         [
-                            SNew(STextBlock).Text(FText::FromString(Label)).AutoWrapText(true)
+                            SNew(STextBlock).AutoWrapText(true).Text_Lambda([this, Label, Key = Item.AnnotationId]()
+                            {
+                                return FText::FromString(Drafts.Contains(Key) ? TEXT("[쓰던 글] ") + Label : Label);
+                            })
                         ]
                     ]
                     + SHorizontalBox::Slot().AutoWidth()
@@ -1452,7 +2286,31 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             }
             ShowWeight();
             ShowAISelectionStatus();
-            RefreshBrief();
+            FinishDraftRefresh(bChangedAsset);
+            ReplaceCurrentQuestions();
+            SelectPendingQuestion();
+        }
+
+        void FinishDraftRefresh(bool bChangedAsset)
+        {
+            RefreshBrief(bChangedAsset);
+            const FString ReadError = bLoaded ? FString() : Status->GetText().ToString();
+            const bool bRestoredNew = bChangedAsset && RestoreNewDraft();
+            if (bRestoredNew && !ReadError.IsEmpty())
+            {
+                Status->SetText(FText::FromString(ReadError + TEXT("\n") + Status->GetText().ToString()));
+            }
+            if (bBriefConflict)
+            {
+                const FString Before = Status->GetText().ToString();
+                ShowBriefConflict();
+                if (bRestoredNew)
+                {
+                    Status->SetText(FText::FromString(Before + TEXT("\n") + Status->GetText().ToString()));
+                }
+            }
+            RebuildDraftRows();
+            ShowDraftIssue();
         }
 
         void ShowAISelectionStatus()
@@ -1468,17 +2326,21 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
 
         void Select(const FJJReviewAnnotation& Item)
         {
-            if (Item.AnnotationId != Selected.AnnotationId)
+            bool bDraftConflict = false;
+            if (Item.AnnotationId != NoteDraft.Key)
             {
+                if (!FlushDrafts())
+                {
+                    ShowDraftIssue();
+                    return;
+                }
                 if (Selected.Author == TEXT("ai") && Item.Author.IsEmpty())
                 {
                     Status->SetText(FText::FromString(Bundle.Take));
                 }
-                Selected = Item;
                 StartFrame = Item.Frame;
                 FinishFrame = JJAnimReviewNotes::EndFrame(Item);
                 bRangeFromSelection = true;
-                ShowAttachments();
                 FString Message;
                 FString Instruction;
                 if (Item.Author == TEXT("ai"))
@@ -1489,7 +2351,17 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                 {
                     JJAnimReviewNotes::SplitPoseInstruction(Item.Text, Message, Instruction);
                 }
-                Text->SetText(FText::FromString(Message));
+                Message.ReplaceInline(TEXT("\r\n"), TEXT("\n"));
+                NoteDraft = FDraftInput{Asset, Item.AnnotationId, Message};
+                if (const FJJReviewDraft* Draft = Drafts.Find(Item.AnnotationId))
+                {
+                    bDraftConflict = !Message.Equals(Draft->BaseText, ESearchCase::CaseSensitive);
+                    RestoreNoteDraft(*Draft, true);
+                }
+                else
+                {
+                    Text->SetText(FText::FromString(Message));
+                }
                 Text->ClearImages();
                 Direction->SetSelectedItem(Directions[0]);
                 Amount->SetSelectedItem(Amounts[0]);
@@ -1508,6 +2380,14 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     }
                 }
             }
+            if (LastAnsweredQuestion.IsSet() && LastAnsweredQuestion->Annotation.AnnotationId != Item.AnnotationId)
+            {
+                LastAnsweredQuestion.Reset();
+            }
+            Selected = Item;
+            PendingSelectionId.Reset();
+            ShowAttachments();
+            RebuildDraftRows();
             const auto Scene = GetScene();
             UAnimSequence* Anim = Animation();
             UDebugSkelMeshComponent* Mesh = Scene ? Scene->GetPreviewMeshComponent() : nullptr;
@@ -1527,10 +2407,28 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             {
                 Status->SetText(FText::FromString(TEXT("지금 클립보다 뒤의 구간입니다. 시작·끝을 다시 정하고 수정하세요.")));
             }
+            if (bDraftConflict)
+            {
+                Status->SetText(FText::FromString(TEXT("그 사이 원래 주석이 바뀌었습니다. 저장하면 지금 쓰는 글로 바뀝니다.")));
+            }
+            ShowDraftIssue();
         }
 
         void Write(const FString& Operation, bool bPose, const FJJReviewAnnotation* Row = nullptr)
         {
+            const bool bWriteContent = Operation == TEXT("add") || Operation == TEXT("update");
+            const bool bReply = Operation == TEXT("reply");
+            if ((bWriteContent || bReply) && NoteDraft.Asset != Asset)
+            {
+                Status->SetText(FText::FromString(TEXT("입력칸의 주석은 다른 클립에 속합니다. 클립을 새로고침하세요.")));
+                return;
+            }
+            if ((Operation == TEXT("update") || bReply)
+                && (Selected.AnnotationId.IsEmpty() || NoteDraft.Key != Selected.AnnotationId))
+            {
+                Status->SetText(FText::FromString(TEXT("입력칸의 주석과 선택한 주석이 다릅니다. 저장할 주석을 먼저 선택하세요.")));
+                return;
+            }
             UAnimSequence* Anim = Animation();
             const auto Scene = GetScene();
             UDebugSkelMeshComponent* Mesh = Scene ? Scene->GetPreviewMeshComponent() : nullptr;
@@ -1542,7 +2440,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             FJJReviewAnnotation Item = Row ? *Row : Selected;
             const bool bPoseRange = bPose && StartFrame != INDEX_NONE;
             FString Error;
-            if (Operation == TEXT("reply"))
+            if (bReply)
             {
                 Item.Reply = Text->GetText().ToString();
             }
@@ -1626,8 +2524,7 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
                     Item.Text += TEXT(" [Preview pose instruction; parent-space]") + Signed;
                 }
             }
-            const bool bWriteContent = Operation == TEXT("add") || Operation == TEXT("update");
-            const bool bSaved = bWriteContent || Operation == TEXT("reply")
+            const bool bSaved = bWriteContent || bReply
                 ? JJAnimReviewService::EditAnnotationWithImages(Asset, Bundle.ContentId, Item, Operation, Text->GetImages(), Error)
                 : JJAnimReviewService::EditAnnotation(Asset, Bundle.ContentId, Item, Operation, Error);
             if (!bSaved)
@@ -1637,11 +2534,37 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
             }
             if (bWriteContent)
             {
+                ClearSavedDraft(NoteDraft);
                 ResetInput();
+                RestoreNewDraft();
             }
-            else if (Operation == TEXT("reply"))
+            else if (bReply)
             {
+                if (JJAnimReviewNotes::IsPendingAI(Selected))
+                {
+                    FJJReviewQuestion& Position = LastAnsweredQuestion.Emplace();
+                    Position.Asset = Asset;
+                    Position.Annotation = Selected;
+                }
+                ClearSavedDraft(NoteDraft);
+                NoteDraft.BaseText = Item.Reply.TrimStartAndEnd().IsEmpty() ? FString() : Item.Reply;
+                Text->SetText(FText::FromString(NoteDraft.BaseText));
                 Text->ClearImages();
+            }
+            else if (Operation == TEXT("delete"))
+            {
+                if (NoteDraft.Asset == Asset && NoteDraft.Key == Item.AnnotationId)
+                {
+                    ClearSavedDraft(NoteDraft);
+                    ResetInput();
+                    RestoreNewDraft();
+                }
+                else
+                {
+                    FJJReviewDraft Removal;
+                    Removal.Key = Item.AnnotationId;
+                    PersistDraft(Asset, Removal, true);
+                }
             }
             Refresh();
             if (bPose)
@@ -2101,9 +3024,15 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         TArray<FJJReviewBoneSegment> GhostSegments;
         TSharedPtr<SJJAnimReviewNoteInput> Text;
         TSharedPtr<SJJAnimReviewNoteInput> BriefInput;
+        TSharedPtr<SVerticalBox> DraftRows;
+        FDraftInput NoteDraft;
+        FDraftInput BriefDraft;
+        FTSTicker::FDelegateHandle DraftTimer;
+        TMap<FString, FJJReviewDraft> Drafts;
+        TMap<FString, TMap<FString, FJJReviewDraft>> PendingDrafts;
+        FString DraftIssue;
         TSharedPtr<SScrollBox> BriefAttachments;
         FJJReviewBrief BriefExpected;
-        FString BriefAsset;
         bool bBriefLoaded = false;
         bool bBriefConflict = false;
         TSharedPtr<STextComboBox> Direction;
@@ -2112,6 +3041,14 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
         TArray<TSharedPtr<FString>> Amounts;
         TSharedPtr<STextBlock> Status;
         TSharedPtr<SScrollBox> Rows;
+        TArray<FJJReviewQuestion> Questions;
+        int32 UnreadableQuestions = 0;
+        bool bQuestionsExpanded = false;
+        TSharedPtr<STextBlock> QuestionHeader;
+        TSharedPtr<SScrollBox> QuestionRows;
+        TSharedPtr<STextBlock> QuestionReadIssues;
+        TOptional<FJJReviewQuestion> LastAnsweredQuestion;
+        TOptional<FJJReviewQuestion> PendingQuestion;
         int32 PendingNoteCount = 0;
         FJJReviewBundle Bundle;
         TArray<FJJReviewBundle> Takes;
@@ -2132,14 +3069,14 @@ namespace JJAnimReviewAnnotationWidgetCompatPrivate
     };
 }
 
-void JJAnimReviewEngineCompat::OpenAnnotations(TWeakPtr<IAnimationEditor> Weak)
+bool JJAnimReviewAnnotationWidgetCompatPrivate::OpenAnnotations(TWeakPtr<IAnimationEditor> Weak,
+    const FJJReviewQuestion* Question)
 {
-    using namespace JJAnimReviewAnnotationWidgetCompatPrivate;
     const auto Editor = Weak.Pin();
     const auto Manager = Editor ? Editor->GetTabManager() : nullptr;
     if (!Manager)
     {
-        return;
+        return false;
     }
     // A12: Register a document-local dockable tab on explicit invocation.
     if (!Manager->HasTabSpawner(TabId))
@@ -2155,7 +3092,7 @@ void JJAnimReviewEngineCompat::OpenAnnotations(TWeakPtr<IAnimationEditor> Weak)
             {
                 if (const auto Widget = WeakAnnotations.Pin())
                 {
-                    Widget->CloseTargets();
+                    Widget->Close();
                 }
             }));
             Tabs.Add(Tab);
@@ -2163,7 +3100,29 @@ void JJAnimReviewEngineCompat::OpenAnnotations(TWeakPtr<IAnimationEditor> Weak)
         })).SetDisplayName(FText::FromString(TEXT("JJ 리뷰 주석")));
         Managers.Add(Manager);
     }
-    Manager->TryInvokeTab(TabId);
+    const auto Tab = Manager->TryInvokeTab(TabId);
+    if (!Tab)
+    {
+        return false;
+    }
+    if (Question)
+    {
+        if (!Tabs.ContainsByPredicate([&Tab](const TWeakPtr<SDockTab>& Known)
+        {
+            return Known.Pin() == Tab;
+        }))
+        {
+            return false;
+        }
+        // A68: our spawner installs the widget after its first Refresh.
+        StaticCastSharedRef<SAnnotations>(Tab->GetContent())->ReceiveQuestion(*Question);
+    }
+    return true;
+}
+
+void JJAnimReviewEngineCompat::OpenAnnotations(TWeakPtr<IAnimationEditor> Weak)
+{
+    JJAnimReviewAnnotationWidgetCompatPrivate::OpenAnnotations(Weak, nullptr);
 }
 
 void JJAnimReviewEngineCompat::CloseAnnotationTabs()

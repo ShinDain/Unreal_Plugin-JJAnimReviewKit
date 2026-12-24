@@ -1,4 +1,5 @@
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewWeapons.h"
 #include "JJAnimReviewTargets.h"
 #include "JJAnimReviewNotes.h"
 #include "JJAnimReviewFindings.h"
@@ -194,7 +195,7 @@ namespace JJAnimReviewModelPrivate
                 ? FString::Printf(TEXT("%.1f"), Finding.SourceMeasured) : TEXT("없음");
             const FString Previous = Finding.PreviousMeasured >= 0
                 ? FString::Printf(TEXT("%.1f"), Finding.PreviousMeasured) : TEXT("없음");
-            if (JJAnimReviewTargets::IsTargetCheck(Finding.Check))
+            if (JJAnimReviewTargets::IsTargetCheck(Finding.Check) || JJAnimReviewWeapons::IsCheck(Finding.Check))
             {
                 Line += FString::Printf(TEXT(" (직전 %s)"), *Previous);
             }
@@ -331,7 +332,8 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     const bool bTargets = Type == FJJReviewTargets::StaticStruct();
     const bool bClip = Type == FJJReviewClipInfo::StaticStruct();
     const bool bBrief = Type == FJJReviewBrief::StaticStruct();
-    const int32 ExpectedVersion = bBundle ? 5 : (bBrief ? 1 : 2);
+    const bool bDrafts = Type == FJJReviewDrafts::StaticStruct();
+    const int32 ExpectedVersion = bBundle ? 5 : (bBrief || bDrafts ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
     {
@@ -340,6 +342,28 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     }
     if (Version->AsNumber() == ExpectedVersion)
     {
+        if (bDrafts)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+            if (!Object->TryGetArrayField(TEXT("drafts"), Entries))
+            {
+                Error = TEXT("Invalid drafts array");
+                return false;
+            }
+            for (const TSharedPtr<FJsonValue>& Entry : *Entries)
+            {
+                for (const TCHAR* Field : { TEXT("startFrame"), TEXT("endFrame") })
+                {
+                    double Frame = 0;
+                    if (Entry->Type != EJson::Object || !Entry->AsObject()->TryGetNumberField(Field, Frame)
+                        || Frame < -1 || Frame > MAX_int32 || Frame != FMath::FloorToDouble(Frame))
+                    {
+                        Error = TEXT("Invalid draft frame: ") + FString(Field);
+                        return false;
+                    }
+                }
+            }
+        }
         return true;
     }
     if (bClip && Version->AsNumber() == 1)
@@ -606,7 +630,8 @@ bool JJAnimReviewModel::ValidateClip(const FJJReviewClipInfo& Clip, const FStrin
     const FJJReviewProfileSettings Defaults;
     for (const FJJReviewSkippedCheck& Skip : Clip.SkipChecks)
     {
-        if ((!Defaults.Checks.Contains(FName(*Skip.Check)) && !JJAnimReviewTargets::IsTargetCheck(Skip.Check))
+        if ((!Defaults.Checks.Contains(FName(*Skip.Check)) && !JJAnimReviewTargets::IsTargetCheck(Skip.Check)
+                && !JJAnimReviewWeapons::IsCheck(Skip.Check))
             || Skip.Reason.TrimStartAndEnd().IsEmpty())
         {
             Error = TEXT("Unknown check or missing skip reason: ") + Skip.Check;
@@ -935,6 +960,29 @@ TOptional<int32> JJAnimReviewModel::LastFrameFromPosePrefix(const FString& Prefi
     return LastFrame(Duration, int32(Numerator), int32(Denominator));
 }
 
+bool JJAnimReviewModel::ValidateDrafts(const FJJReviewDrafts& Drafts, const FString& Asset, FString& Error)
+{
+    if (Drafts.SchemaVersion != 1 || Drafts.Asset != Asset)
+    {
+        Error = TEXT("Invalid draft schema or asset identity");
+        return false;
+    }
+
+    TSet<FString> Keys;
+    for (const FJJReviewDraft& Draft : Drafts.Drafts)
+    {
+        const bool bNoRange = Draft.StartFrame == INDEX_NONE && Draft.EndFrame == INDEX_NONE;
+        const bool bValidRange = Draft.StartFrame >= 0 && Draft.StartFrame <= Draft.EndFrame;
+        if (Keys.Contains(Draft.Key) || Draft.Text.IsEmpty() || (!bNoRange && !bValidRange))
+        {
+            Error = TEXT("Duplicate draft key, empty text or invalid range: ") + Draft.Key;
+            return false;
+        }
+        Keys.Add(Draft.Key);
+    }
+    return true;
+}
+
 bool JJAnimReviewModel::ValidateBrief(const FJJReviewBrief& Brief, const FString& Asset, FString& Error)
 {
     if (Brief.SchemaVersion != 1 || Brief.Asset != Asset || Brief.Text.Len() > 800)
@@ -1208,9 +1256,11 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
             }
         }
         const bool bNewA = A.Check == TEXT("limb_direction") || A.Check == TEXT("limb_flip")
-            || A.Check == TEXT("body_overlap") || A.Check == TEXT("joint_range") || A.Check == TEXT("body_speed");
+            || A.Check == TEXT("body_overlap") || A.Check == TEXT("joint_range") || A.Check == TEXT("body_speed")
+            || A.Check == TEXT("arm_still") || JJAnimReviewWeapons::IsCheck(A.Check);
         const bool bNewB = B.Check == TEXT("limb_direction") || B.Check == TEXT("limb_flip")
-            || B.Check == TEXT("body_overlap") || B.Check == TEXT("joint_range") || B.Check == TEXT("body_speed");
+            || B.Check == TEXT("body_overlap") || B.Check == TEXT("joint_range") || B.Check == TEXT("body_speed")
+            || B.Check == TEXT("arm_still") || JJAnimReviewWeapons::IsCheck(B.Check);
         if (bNewA != bNewB)
         {
             return bNewA;

@@ -120,14 +120,38 @@ void SJJAnimReviewTargetPanel::Construct(const FArguments& Args)
     SetStatus = Args._Status;
     ChildSlot
     [
-        SNew(SExpandableArea).InitiallyCollapsed(true)
-        .HeaderContent()
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()
         [
-            SNew(STextBlock).Text(FText::FromString(TEXT("상호작용 대상")))
+            SNew(SCheckBox)
+            .Visibility_Lambda([this]()
+            {
+                return WeaponSettings.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+            })
+            .IsChecked_Lambda([this]()
+            {
+                return bShowWeapons ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+            })
+            .OnCheckStateChanged_Lambda([this](ECheckBoxState Checked)
+            {
+                bShowWeapons = Checked == ECheckBoxState::Checked;
+                RefreshAutomaticWeapons();
+            })
+            [
+                SNew(STextBlock).Text(FText::FromString(TEXT("무기 표시")))
+            ]
         ]
-        .BodyContent()
+        + SVerticalBox::Slot().AutoHeight()
         [
-            SAssignNew(Rows, SVerticalBox)
+            SNew(SExpandableArea).InitiallyCollapsed(true)
+            .HeaderContent()
+            [
+                SNew(STextBlock).Text(FText::FromString(TEXT("상호작용 대상")))
+            ]
+            .BodyContent()
+            [
+                SAssignNew(Rows, SVerticalBox)
+            ]
         ]
     ];
     if (const auto Preview = Scene())
@@ -267,6 +291,19 @@ void SJJAnimReviewTargetPanel::Reload(bool bExplicit)
     else
     {
         Notify(Error.IsEmpty() ? TEXT("AnimSequence를 여세요.") : Error);
+    }
+    WeaponSettings.Reset();
+    if (Anim)
+    {
+        FString WeaponError;
+        if (JJAnimReviewEngineCompat::LoadWeaponSettings(WeaponSettings, WeaponError))
+        {
+            JJAnimReviewEngineCompat::FilterWeaponSettings(Anim, CurrentAsset, WeaponSettings);
+        }
+        else
+        {
+            Notify(TEXT("무기 설정을 읽을 수 없습니다. ") + WeaponError);
+        }
     }
     Resolve();
     RebuildRows();
@@ -681,13 +718,17 @@ void SJJAnimReviewTargetPanel::ResetDrawing()
 {
     ResetPartnerDisplays();
     const auto Preview = BoundScene.Pin();
-    if (Preview && Lines.IsValid())
+    if (Preview && bDrawingRegistered)
     {
         Preview->UnregisterOnPostTick(this);
-        Preview->RemoveComponent(Lines.Get());
     }
+    bDrawingRegistered = false;
     if (Lines.IsValid())
     {
+        if (Preview)
+        {
+            Preview->RemoveComponent(Lines.Get());
+        }
         Lines->DestroyComponent();
         Lines.Reset();
     }
@@ -700,15 +741,28 @@ void SJJAnimReviewTargetPanel::ResetDrawing()
         Label->DestroyComponent();
     }
     Labels.Reset();
-    for (auto& Weapon : Weapons)
+    ResetWeaponDisplays();
+}
+
+void SJJAnimReviewTargetPanel::ResetWeaponDisplays(bool bAutomaticOnly)
+{
+    const auto Preview = BoundScene.Pin();
+    for (auto* Displays : { &AutomaticWeapons, &Weapons })
     {
-        if (Preview)
+        if (bAutomaticOnly && Displays == &Weapons)
         {
-            Preview->RemoveComponent(Weapon.Component.Get());
+            continue;
         }
-        Weapon.Component->DestroyComponent();
+        for (auto& Weapon : *Displays)
+        {
+            if (Preview)
+            {
+                Preview->RemoveComponent(Weapon.Component.Get());
+            }
+            Weapon.Component->DestroyComponent();
+        }
+        Displays->Reset();
     }
-    Weapons.Reset();
 }
 
 void SJJAnimReviewTargetPanel::Resolve()
@@ -721,14 +775,18 @@ void SJJAnimReviewTargetPanel::Resolve()
     }
     const auto Preview = Scene();
     UDebugSkelMeshComponent* PreviewMesh = Mesh();
-    if (!bLoaded || !State.IsValid() || !Preview || !Preview->GetActor() || !PreviewMesh)
+    if (!Preview || !Preview->GetActor() || !PreviewMesh)
     {
         return;
     }
-    Resolved = JJAnimReviewEngineCompat::ResolveTargets(Animation(), State->Targets, PreviewMesh->GetSkeletalMeshAsset(), &PartnerCache);
+    if (bLoaded && State.IsValid())
+    {
+        Resolved = JJAnimReviewEngineCompat::ResolveTargets(Animation(), State->Targets,
+            PreviewMesh->GetSkeletalMeshAsset(), &PartnerCache);
+    }
     if (Resolved.Boxes.IsEmpty() && Resolved.Partners.IsEmpty())
     {
-        Preview->InvalidateViews();
+        RefreshAutomaticWeapons();
         return;
     }
     Lines.Reset(NewObject<ULineBatchComponent>(Preview->GetActor(), NAME_None, RF_Transient));
@@ -756,14 +814,67 @@ void SJJAnimReviewTargetPanel::Resolve()
             {
                 Keys.Add(Key);
                 auto& Display = Weapons.AddDefaulted_GetRef();
-                Display.BoxIndex = Index;
+                Display.Bone = Box.Bone;
+                Display.Local = Box.WeaponLocal;
+                Display.MeshPath = Box.Box.Anchor.WeaponMesh;
                 Display.Component.Reset(Weapon);
                 Preview->AddComponent(Weapon, FTransform::Identity);
             }
         }
     }
     ResolvePartnerDisplays();
-    Preview->RegisterOnPostTick(FSimpleDelegate::CreateSP(this, &SJJAnimReviewTargetPanel::Draw));
+    RefreshAutomaticWeapons();
+}
+
+void SJJAnimReviewTargetPanel::RefreshAutomaticWeapons()
+{
+    // A70: keep box components registered while toggling the tab's automatic display.
+    ResetWeaponDisplays(true);
+    const auto Preview = BoundScene.Pin();
+    UDebugSkelMeshComponent* PreviewMesh = Mesh();
+    if (!Preview || !Preview->GetActor() || !PreviewMesh || bClosed)
+    {
+        return;
+    }
+    if (bShowWeapons)
+    {
+        for (const FJJReviewWeapon& Setting : WeaponSettings)
+        {
+            const FName Bone(*Setting.Bone);
+            if (PreviewMesh->GetBoneIndex(Bone) == INDEX_NONE || Weapons.ContainsByPredicate([&](const FWeaponDisplay& Display)
+                {
+                    return Display.MeshPath == Setting.Mesh && PreviewMesh->GetBoneIndex(Display.Bone) != INDEX_NONE;
+                }))
+            {
+                continue;
+            }
+            if (UMeshComponent* Weapon = JJAnimReviewEngineCompat::CreateTargetWeapon(Setting.Mesh, Preview->GetActor()))
+            {
+                auto& Display = AutomaticWeapons.AddDefaulted_GetRef();
+                Display.Bone = Bone;
+                Display.Local = JJAnimReviewTargets::Offset(Setting.LocationCm, Setting.RotationDegrees);
+                Display.Component.Reset(Weapon);
+                Preview->AddComponent(Weapon, FTransform::Identity);
+            }
+            else if (!ReportedWeaponMeshes.Contains(Setting.Mesh))
+            {
+                ReportedWeaponMeshes.Add(Setting.Mesh);
+                Notify(TEXT("무기 메시를 불러올 수 없습니다. ") + Setting.Mesh);
+            }
+        }
+    }
+
+    const bool bNeedsDrawing = Lines.IsValid() || !AutomaticWeapons.IsEmpty();
+    if (bNeedsDrawing && !bDrawingRegistered)
+    {
+        Preview->RegisterOnPostTick(FSimpleDelegate::CreateSP(this, &SJJAnimReviewTargetPanel::Draw));
+        bDrawingRegistered = true;
+    }
+    else if (!bNeedsDrawing && bDrawingRegistered)
+    {
+        Preview->UnregisterOnPostTick(this);
+        bDrawingRegistered = false;
+    }
     Draw();
     Preview->InvalidateViews();
 }
@@ -775,14 +886,16 @@ void SJJAnimReviewTargetPanel::UpdateWeaponTransforms()
     {
         return;
     }
-    for (auto& Weapon : Weapons)
+    for (auto* Displays : { &Weapons, &AutomaticWeapons })
     {
-        const auto& Box = Resolved.Boxes[Weapon.BoxIndex];
-        const int32 Bone = Preview->GetBoneIndex(Box.Bone);
-        Weapon.Component->SetVisibility(Bone != INDEX_NONE);
-        if (Bone != INDEX_NONE)
+        for (auto& Weapon : *Displays)
         {
-            Weapon.Component->SetWorldTransform(Box.WeaponLocal * Preview->GetBoneTransform(Bone));
+            const int32 Bone = Preview->GetBoneIndex(Weapon.Bone);
+            Weapon.Component->SetVisibility(Bone != INDEX_NONE);
+            if (Bone != INDEX_NONE)
+            {
+                Weapon.Component->SetWorldTransform(Weapon.Local * Preview->GetBoneTransform(Bone));
+            }
         }
     }
 }
@@ -791,8 +904,13 @@ void SJJAnimReviewTargetPanel::Draw()
 {
     const auto Preview = BoundScene.Pin();
     UDebugSkelMeshComponent* PreviewMesh = Mesh();
-    if (!Lines.IsValid() || !Preview || !PreviewMesh || !State.IsValid())
+    if (!Preview || !PreviewMesh)
     {
+        return;
+    }
+    if (!Lines.IsValid() || !State.IsValid())
+    {
+        UpdateWeaponTransforms();
         return;
     }
     Lines->Flush();

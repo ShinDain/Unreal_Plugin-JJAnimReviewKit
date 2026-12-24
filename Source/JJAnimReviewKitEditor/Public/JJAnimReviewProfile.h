@@ -74,7 +74,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
     FString JointStandard = TEXT("none");
 
-    // Stable keys: foot_sliding, penetration, pop, joint_limits, joint_range, body_speed,
+    // Stable keys: foot_sliding, penetration, pop, joint_limits, joint_range, body_speed, arm_still,
     // root_discontinuity, loop_mismatch, socket_drift, limb_direction, limb_flip,
     // body_overlap, pop_distance. Units in PORTING.md.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")

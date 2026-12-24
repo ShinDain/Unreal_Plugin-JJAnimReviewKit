@@ -1,4 +1,5 @@
 #include "JJAnimReviewChecks.h"
+#include "JJAnimReviewWeapons.h"
 #include "JJAnimReviewBodySpeed.h"
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewFindings.h"
@@ -26,7 +27,7 @@ namespace JJAnimReviewChecksPrivate
         const int32 PreviousIndex = Check == TEXT("joint_limits") ? PreviousJointIndex : Results.Num() - 1;
         const bool bExactRange = Check == TEXT("pop") || Check == TEXT("pop_distance")
             || Check == TEXT("root_discontinuity") || Check == TEXT("limb_flip")
-            || Check == TEXT("joint_range") || Check == TEXT("body_speed");
+            || Check == TEXT("joint_range") || Check == TEXT("body_speed") || Check == TEXT("arm_still");
         if (!bExactRange && Results.IsValidIndex(PreviousIndex))
         {
             FJJReviewCheckResult& Last = Results[PreviousIndex];
@@ -225,6 +226,140 @@ namespace JJAnimReviewChecksPrivate
         return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(A.GetSafeNormal() | B.GetSafeNormal(), -1.0, 1.0)));
     }
 
+    void EvaluateArmStill(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
+    {
+        constexpr double WindowSeconds = 0.4 - 0.0001;
+        constexpr double ArmLimit = 5.0;
+        // A63: component-space rotations already include the sampled root.
+        const int32 Spine = Pose.BoneNames.IndexOfByKey(FName(TEXT("spine_05")));
+        auto Skip = [&](const TCHAR* Reason)
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("deg"), Reason);
+        };
+        if (Spine == INDEX_NONE)
+        {
+            Skip(TEXT("Missing spine_05"));
+            return;
+        }
+        if (Count < 2 || Pose.Samples[Count - 1].TimeSeconds - Pose.Samples[0].TimeSeconds < WindowSeconds)
+        {
+            Skip(TEXT("No complete 0.4 second window"));
+            return;
+        }
+
+        TArray<FQuat> ChestRotations;
+        TArray<double> BodyTurn;
+        ChestRotations.Reserve(Count);
+        BodyTurn.Reserve(Count);
+        BodyTurn.Add(0.0);
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            ChestRotations.Add(Bone(Pose.Samples[Index], Spine).GetRotation());
+            if (Index > 0)
+            {
+                BodyTurn.Add(BodyTurn.Last() + Angle(ChestRotations[Index - 1], ChestRotations[Index]));
+            }
+        }
+
+        const TCHAR* Chains[][3] =
+        {
+            { TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l") },
+            { TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r") }
+        };
+        bool bFoundArm = false;
+        bool bCheckedArm = false;
+        for (const auto& Chain : Chains)
+        {
+            const FName UpperName(Chain[0]);
+            const int32 Upper = Pose.BoneNames.IndexOfByKey(UpperName);
+            const int32 Lower = Pose.BoneNames.IndexOfByKey(FName(Chain[1]));
+            const int32 Hand = Pose.BoneNames.IndexOfByKey(FName(Chain[2]));
+            if (Upper == INDEX_NONE || Lower == INDEX_NONE || Hand == INDEX_NONE)
+            {
+                continue;
+            }
+            bFoundArm = true;
+            if (JJAnimReviewFindings::IsIgnoredBone(UpperName, Profile.IgnoredBones))
+            {
+                continue;
+            }
+            bCheckedArm = true;
+
+            TArray<double> ArmMotion;
+            ArmMotion.Reserve(Count);
+            ArmMotion.Add(0.0);
+            FVector PriorUpper = FVector::ZeroVector;
+            FVector PriorLower = FVector::ZeroVector;
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                const FJJReviewPoseSample& Sample = Pose.Samples[Index];
+                const FVector Elbow = Bone(Sample, Lower).GetLocation();
+                const FQuat& Rotation = ChestRotations[Index];
+                const FVector UpperDirection = Rotation.UnrotateVector((Elbow - Bone(Sample, Upper).GetLocation()).GetSafeNormal());
+                const FVector LowerDirection = Rotation.UnrotateVector((Bone(Sample, Hand).GetLocation() - Elbow).GetSafeNormal());
+                if (Index > 0)
+                {
+                    const double Motion = FMath::Max(VectorAngle(PriorUpper, UpperDirection), VectorAngle(PriorLower, LowerDirection));
+                    ArmMotion.Add(ArmMotion.Last() + Motion);
+                }
+                PriorUpper = UpperDirection;
+                PriorLower = LowerDirection;
+            }
+
+            int32 RangeStart = INDEX_NONE;
+            int32 RangeEnd = INDEX_NONE;
+            double PeakBody = 0.0;
+            double ArmAtPeak = 0.0;
+            auto ReportRange = [&]()
+            {
+                if (RangeStart != INDEX_NONE)
+                {
+                    Add(Results, Key, Setting.Severity, UpperName, Pose.Samples[RangeStart].SourceFrame,
+                        Pose.Samples[RangeEnd].SourceFrame, PeakBody, Setting.Threshold, TEXT("deg"),
+                        FString::Printf(TEXT("몸이 도는 동안 팔이 멈춤 | 몸 %.0f도, 팔 %.1f도"), PeakBody, ArmAtPeak));
+                }
+            };
+            int32 End = 0;
+            for (int32 Start = 0; Start < Count; ++Start)
+            {
+                End = FMath::Max(End, Start);
+                while (End < Count && Pose.Samples[End].TimeSeconds - Pose.Samples[Start].TimeSeconds < WindowSeconds)
+                {
+                    ++End;
+                }
+                if (End == Count)
+                {
+                    break;
+                }
+                const double Body = BodyTurn[End] - BodyTurn[Start];
+                const double Arm = ArmMotion[End] - ArmMotion[Start];
+                if (Body <= Setting.Threshold || Arm > ArmLimit)
+                {
+                    continue;
+                }
+                if (Start > RangeEnd)
+                {
+                    ReportRange();
+                    RangeStart = Start;
+                    PeakBody = Body;
+                    ArmAtPeak = Arm;
+                }
+                else if (Body > PeakBody)
+                {
+                    PeakBody = Body;
+                    ArmAtPeak = Arm;
+                }
+                RangeEnd = End;
+            }
+            ReportRange();
+        }
+        if (!bCheckedArm)
+        {
+            Skip(bFoundArm ? TEXT("All available arms are ignored") : TEXT("No complete arm chain"));
+        }
+    }
+
     double IntervalScale(const FJJReviewPoseData& Pose, int32 Index, double TargetInterval)
     {
         const double Delta = Pose.Samples[Index + 1].TimeSeconds - Pose.Samples[Index].TimeSeconds;
@@ -370,7 +505,7 @@ namespace JJAnimReviewChecksPrivate
         FVector Pole = FVector::ZeroVector;
     };
 
-    FLimbSample LimbSample(const FJJReviewPoseSample& Sample, int32 Upper, int32 Middle, int32 End)
+    FLimbSample LimbSample(const FJJReviewPoseSample& Sample, int32 Upper, int32 Middle, int32 End, int32 Trunk)
     {
         const FTransform Joint = Bone(Sample, Middle);
         const FVector U = Joint.GetLocation() - Bone(Sample, Upper).GetLocation();
@@ -379,8 +514,16 @@ namespace JJAnimReviewChecksPrivate
         FLimbSample Result;
         Result.Bend = JJAnimReviewChecks::BendDegrees(U, V);
         Result.LocalNormal = Joint.InverseTransformVectorNoScale(FVector::CrossProduct(U, V).GetSafeNormal());
-        Result.Axis = (U + V).GetSafeNormal();
-        Result.Pole = (U - Result.Axis * (U | Result.Axis)).GetSafeNormal();
+        FVector AxisUpper = U;
+        FVector AxisLower = V;
+        if (Trunk != INDEX_NONE)
+        {
+            const FQuat Rotation = Bone(Sample, Trunk).GetRotation();
+            AxisUpper = Rotation.UnrotateVector(U);
+            AxisLower = Rotation.UnrotateVector(V);
+        }
+        Result.Axis = (AxisUpper + AxisLower).GetSafeNormal();
+        Result.Pole = (AxisUpper - Result.Axis * (AxisUpper | Result.Axis)).GetSafeNormal();
         return Result;
     }
 
@@ -436,6 +579,8 @@ namespace JJAnimReviewChecksPrivate
         const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
     {
         const bool bDirection = Key == TEXT("limb_direction");
+        const int32 Chest = Pose.BoneNames.IndexOfByKey(FName(TEXT("spine_05")));
+        const int32 Pelvis = Pose.BoneNames.IndexOfByKey(FName(TEXT("pelvis")));
         bool bFound = false;
         bool bUsable = false;
         bool bUnignored = false;
@@ -459,11 +604,24 @@ namespace JJAnimReviewChecksPrivate
                 continue;
             }
 
+            int32 Trunk = INDEX_NONE;
+            if (!bDirection)
+            {
+                if (Limb.Upper == FName(TEXT("upperarm_l")) || Limb.Upper == FName(TEXT("upperarm_r")))
+                {
+                    Trunk = Chest;
+                }
+                else if (Limb.Upper == FName(TEXT("thigh_l")) || Limb.Upper == FName(TEXT("thigh_r")))
+                {
+                    Trunk = Pelvis;
+                }
+            }
+
             TArray<FLimbSample> Samples;
             Samples.Reserve(Count);
             for (int32 Index = 0; Index < Count; ++Index)
             {
-                Samples.Add(LimbSample(Pose.Samples[Index], Upper, Middle, End));
+                Samples.Add(LimbSample(Pose.Samples[Index], Upper, Middle, End, Trunk));
             }
 
             FVector Axis = Limb.Axis;
@@ -579,15 +737,27 @@ double JJAnimReviewChecks::BendDegrees(const FVector& U, const FVector& V)
 }
 
 double JJAnimReviewChecks::OverlapDepth(const FJJReviewBodyShape& First, const FTransform& FirstBone,
-    const FJJReviewBodyShape& Second, const FTransform& SecondBone)
+    const FJJReviewBodyShape& Second, const FTransform& SecondBone, FSegmentDistance MeasureDistance)
 {
-    FVector ClosestFirst;
-    FVector ClosestSecond;
-    FMath::SegmentDistToSegmentSafe(FirstBone.TransformPosition(First.Start), FirstBone.TransformPosition(First.End),
-        SecondBone.TransformPosition(Second.Start), SecondBone.TransformPosition(Second.End), ClosestFirst, ClosestSecond);
+    const FVector FirstStart = FirstBone.TransformPosition(First.Start);
+    const FVector FirstEnd = FirstBone.TransformPosition(First.End);
+    const FVector SecondStart = SecondBone.TransformPosition(Second.Start);
+    const FVector SecondEnd = SecondBone.TransformPosition(Second.End);
+    double Distance = 0.0;
+    if (MeasureDistance)
+    {
+        Distance = MeasureDistance(FirstStart, FirstEnd, SecondStart, SecondEnd);
+    }
+    else
+    {
+        FVector ClosestFirst;
+        FVector ClosestSecond;
+        FMath::SegmentDistToSegmentSafe(FirstStart, FirstEnd, SecondStart, SecondEnd, ClosestFirst, ClosestSecond);
+        Distance = FVector::Distance(ClosestFirst, ClosestSecond);
+    }
     const double RadiusFirst = First.Radius * FirstBone.GetScale3D().GetAbsMax();
     const double RadiusSecond = Second.Radius * SecondBone.GetScale3D().GetAbsMax();
-    return RadiusFirst + RadiusSecond - FVector::Distance(ClosestFirst, ClosestSecond);
+    return RadiusFirst + RadiusSecond - Distance;
 }
 
 TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseData& Pose,
@@ -616,9 +786,10 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
     for (const TPair<FName, FJJReviewCheckSettings>& Entry : Profile.Checks)
     {
         const FString Key = Entry.Key.ToString();
-        // Preserve the input failure and still explain why body speed could not run.
+        // Preserve the input failure and still explain why the windowed checks could not run.
         const bool bBodySpeed = Key == TEXT("body_speed");
-        if (bNoSamples && !bBodySpeed)
+        const bool bArmStill = Key == TEXT("arm_still");
+        if (bNoSamples && !bBodySpeed && !bArmStill)
         {
             continue;
         }
@@ -660,7 +831,7 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
             Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("No configured socket pairs"));
             continue;
         }
-        const bool bNeedsTwoSamples = Key != TEXT("joint_range") && !bBodySpeed;
+        const bool bNeedsTwoSamples = Key != TEXT("joint_range") && !bBodySpeed && !bArmStill;
         if (!FMath::IsFinite(Limit) || Limit < 0 || (Count < 2 && bNeedsTwoSamples))
         {
             Warn(TEXT("Invalid threshold or fewer than two samples"));
@@ -796,6 +967,10 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
         {
             EvaluateBodySpeed(Results, Pose, Profile, Context, Key, Entry.Value, Count);
         }
+        else if (bArmStill)
+        {
+            EvaluateArmStill(Results, Pose, Profile, Key, Entry.Value, Count);
+        }
         else if (Key == TEXT("joint_limits"))
         {
             TMap<FName, TMap<int32, int32>> LastResultByBoneAxis;
@@ -865,7 +1040,7 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
     }
     for (const FJJReviewSkippedCheck& Skip : Context.SkipChecks)
     {
-        if (!Profile.Checks.Contains(FName(*Skip.Check)))
+        if (!Profile.Checks.Contains(FName(*Skip.Check)) && !JJAnimReviewWeapons::IsCheck(Skip.Check))
         {
             Add(Results, Skip.Check, TEXT("skipped"), NAME_None, 0, 0, 0, 0, TEXT(""), Skip.Reason);
         }

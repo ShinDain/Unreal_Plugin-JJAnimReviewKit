@@ -1,5 +1,6 @@
 #include "JJAnimReviewEngineCompat.h"
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewWeapons.h"
 
 #include "Interfaces/IPluginManager.h"
 #include "HAL/FileManager.h"
@@ -113,16 +114,10 @@ namespace JJAnimReviewEngineCompatPrivate
         return bLeg && (Second == TEXT("thigh") + Opposite || Second == TEXT("calf") + Opposite || Second == TEXT("foot") + Opposite);
     }
 
-    void AddBodyPairs(const USkeletalMesh* Mesh, const UPhysicsAsset* Physics, FJJReviewCheckContext& Context)
+    TMap<int32, TArray<FJJReviewBodyShape>> GatherBodyShapes(const FReferenceSkeleton& Reference, const UPhysicsAsset& Physics)
     {
-        if (!Mesh || !Physics)
-        {
-            return;
-        }
-        const FReferenceSkeleton& Reference = Mesh->GetRefSkeleton();
-        const TArray<FTransform> Components = ReferenceComponents(Reference);
         TMap<int32, TArray<FJJReviewBodyShape>> ByBone;
-        for (const USkeletalBodySetup* Body : Physics->SkeletalBodySetups)
+        for (const USkeletalBodySetup* Body : Physics.SkeletalBodySetups)
         {
             if (!Body)
             {
@@ -160,7 +155,13 @@ namespace JJAnimReviewEngineCompatPrivate
                     FMath::Max(0.0, Size[Longest] * 0.5 - Radius), Radius);
             }
         }
+        return ByBone;
+    }
 
+    void AddBodyPairs(const FReferenceSkeleton& Reference, const TMap<int32, TArray<FJJReviewBodyShape>>& ByBone,
+        FJJReviewCheckContext& Context)
+    {
+        const TArray<FTransform> Components = ReferenceComponents(Reference);
         TArray<int32> Bones;
         ByBone.GetKeys(Bones);
         Bones.Sort();
@@ -202,8 +203,32 @@ namespace JJAnimReviewEngineCompatPrivate
 
 namespace JJAnimReviewEngineCompat
 {
+    bool LoadWeaponSettings(TArray<FJJReviewWeapon>& Weapons, FString& Error)
+    {
+        // A69: the settings live beside the plugin and are never written by the editor.
+        const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("JJAnimReviewKit"));
+        if (!Plugin)
+        {
+            Error = TEXT("Cannot resolve JJAnimReviewKit plugin directory");
+            return false;
+        }
+        return JJAnimReviewWeapons::Load(Plugin->GetBaseDir() / TEXT("ReviewWeapons"), Weapons, Error);
+    }
+
+    void FilterWeaponSettings(const UAnimSequence* Animation, const FString& Asset, TArray<FJJReviewWeapon>& Weapons)
+    {
+        if (Animation && Animation->GetSkeleton())
+        {
+            JJAnimReviewWeapons::Filter(Asset, Animation->GetSkeleton()->GetPathName(), Weapons);
+        }
+        else
+        {
+            Weapons.Reset();
+        }
+    }
+
     FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile,
-        const FString& JointStandard)
+        const FString& JointStandard, bool bGatherWeaponBody)
     {
         check(IsInGameThread());
         // A10: Read-only public preview mesh, socket and constraint metadata.
@@ -231,7 +256,20 @@ namespace JJAnimReviewEngineCompat
         const FReferenceSkeleton& Reference = Animation->GetSkeleton()->GetReferenceSkeleton();
         // A54: reference skeleton bend axes and supported PhysicsAsset shapes.
         JJAnimReviewEngineCompatPrivate::AddLimbs(Reference, Result);
-        JJAnimReviewEngineCompatPrivate::AddBodyPairs(Mesh, Physics, Result);
+        if (Mesh && Physics)
+        {
+            const FReferenceSkeleton& MeshReference = Mesh->GetRefSkeleton();
+            auto ByBone = JJAnimReviewEngineCompatPrivate::GatherBodyShapes(MeshReference, *Physics);
+            JJAnimReviewEngineCompatPrivate::AddBodyPairs(MeshReference, ByBone, Result);
+            if (bGatherWeaponBody)
+            {
+                Result.bHasWeaponPhysicsAsset = true;
+                for (auto& Entry : ByBone)
+                {
+                    Result.WeaponBodyShapes.Add(MeshReference.GetBoneName(Entry.Key), MoveTemp(Entry.Value));
+                }
+            }
+        }
         // A61: sample and reference transforms both use the animation's skeleton.
         Result.JointStandard = JointStandard;
         if (JointStandard != TEXT("none") && Profile.ForwardYawOffset == 90.0)
@@ -300,6 +338,12 @@ namespace JJAnimReviewEngineCompat
         // A58: Run has returned and released its local references and store lock.
         check(IsInGameThread());
         CollectGarbage(RF_NoFlags, true);
+    }
+
+    bool AnimationPackageExists(const FString& ObjectPath)
+    {
+        // A66: package lookup does not load the animation or its dependencies.
+        return FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(ObjectPath));
     }
 
     UAnimSequence* LoadAnimation(const FString& ObjectPath, FString& Error)
@@ -374,10 +418,11 @@ namespace JJAnimReviewEngineCompat
             Error = TEXT("Invalid profile jointStandard: ") + Settings.JointStandard;
             return false;
         }
-        if (!Settings.Checks.Contains(TEXT("joint_range")) || !Settings.Checks.Contains(TEXT("body_speed")))
+        if (!Settings.Checks.Contains(TEXT("joint_range")) || !Settings.Checks.Contains(TEXT("body_speed"))
+            || !Settings.Checks.Contains(TEXT("arm_still")))
         {
             const FJJReviewProfileSettings Defaults;
-            for (const FName CheckName : { FName(TEXT("joint_range")), FName(TEXT("body_speed")) })
+            for (const FName CheckName : { FName(TEXT("joint_range")), FName(TEXT("body_speed")), FName(TEXT("arm_still")) })
             {
                 if (!Settings.Checks.Contains(CheckName))
                 {

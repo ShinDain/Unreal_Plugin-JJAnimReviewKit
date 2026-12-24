@@ -1,5 +1,6 @@
 #include "JJAnimReviewFindings.h"
 #include "JJAnimReviewTargets.h"
+#include "JJAnimReviewWeapons.h"
 
 namespace JJAnimReviewFindingsPrivate
 {
@@ -99,7 +100,8 @@ TArray<FJJReviewFinding> JJAnimReviewFindings::Group(const TArray<FJJReviewCheck
             Key.Axis = Check.Message.Mid(7);
         }
         FJJReviewFinding* Finding = nullptr;
-        if (Check.Check == TEXT("joint_range") || Check.Check == TEXT("body_speed"))
+        if (Check.Check == TEXT("joint_range") || Check.Check == TEXT("body_speed") || Check.Check == TEXT("arm_still")
+            || JJAnimReviewWeapons::IsCheck(Check.Check))
         {
             const int32 Details = Check.Message.Find(TEXT(" | "));
             Key.Axis = Details == INDEX_NONE ? Check.Message : Check.Message.Left(Details);

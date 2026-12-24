@@ -275,7 +275,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewR11OrderTest, "JJAnimReviewKit.R11
 bool FJJAnimReviewR11OrderTest::RunTest(const FString& Parameters)
 {
     const FJJReviewProfileSettings Default;
-    TestEqual(TEXT("Thirteen checks"), Default.Checks.Num(), 13);
+    TestEqual(TEXT("Fourteen checks"), Default.Checks.Num(), 14);
     TestTrue(TEXT("Levels"), Default.Checks[TEXT("limb_direction")].Severity == TEXT("failed") && Default.Checks[TEXT("limb_flip")].Severity == TEXT("failed")
         && Default.Checks[TEXT("body_overlap")].Severity == TEXT("warning"));
 
@@ -628,7 +628,7 @@ bool FJJAnimReviewR11ContextTest::RunTest(const FString& Parameters)
             FJJReviewProfileSettings New = Profile;
             for (auto It = New.Checks.CreateIterator(); It; ++It)
             {
-                if (It.Key() != FName(TEXT("limb_direction")) && It.Key() != FName(TEXT("limb_flip")) && It.Key() != FName(TEXT("body_overlap")))
+                if (It.Key() != FName(TEXT("limb_direction")) && It.Key() != FName(TEXT("limb_flip")) && It.Key() != FName(TEXT("body_overlap")) && It.Key() != FName(TEXT("arm_still")))
                 {
                     It.RemoveCurrent();
                 }
@@ -636,6 +636,14 @@ bool FJJAnimReviewR11ContextTest::RunTest(const FString& Parameters)
             const double Began = FPlatformTime::Seconds();
             const TArray<FJJReviewCheckResult> Rows = JJAnimReviewChecks::Evaluate(Pose, New, Context);
             const double Spent = FPlatformTime::Seconds() - Began;
+            for (const FJJReviewCheckResult& Row : Rows)
+            {
+                if (Row.Check == TEXT("arm_still"))
+                {
+                    AddInfo(FString::Printf(TEXT("R16ARM %s %s %s %s %d-%d %.2f %s"), *FPackageName::ObjectPathToObjectName(Asset), *Take.Take,
+                        *Row.Status, *Row.Bone.ToString(), Row.StartFrame, Row.EndFrame, Row.Measured, *Row.Message));
+                }
+            }
             TArray<FString> Lines;
             for (const FJJReviewFinding& Finding : JJAnimReviewFindings::Group(Rows))
             {

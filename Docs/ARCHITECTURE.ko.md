@@ -2,7 +2,7 @@
 
 UE 5.8 / Win64 Editor 전용 AnimSequence 및 AnimMontage 경계 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-23 R12 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R15의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청·튐 초과분·Markdown 지적 묶기·여러 클립 검사·관절 가동 범위·부위별 속도를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R18의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청·튐 초과분·Markdown 지적 묶기·여러 클립 검사·관절 가동 범위·부위별 속도·굳은 팔·주석 임시 보관·모든 클립의 확인 요청 목록·무기 검사와 자동 표시를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
@@ -64,6 +64,8 @@ Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한
 
 `brief.json` v1은 에셋별 방향 원본이다. `FJJReviewBrief`는 schemaVersion, asset, text, images를 가진다. 탭은 읽었던 값과 현재 입력을 관리하고 저장 직전에 애니메이션 경로를 확인한다. 서비스는 저장소 잠금 안에서 Expected를 대조한 뒤 새 이미지들을 복사하고 .next 교체 저장을 수행한다. 실패 시 이번에 복사한 이미지를 정리한다. 성공 시 참조 없는 notes/brief 파일을 정리하고 최신 리뷰 요약을 갱신하며, 최신 포즈를 읽지 못해도 방향 저장은 유지한다. Store.Save는 방향 읽기 결과와 테이크별 마지막 프레임을 FJJReviewSummaryContext로 Model에 제공한다. 이전 열린 주석의 포즈 길이는 각 파일 앞 4KB에서만 읽는다.
 
+`draft.json` v1은 에셋별 임시 글이다. 주석 탭은 입력칸마다 에셋 경로, 키, 원래 글을 소유한다. 키는 새 주석의 빈 문자열, 클립 방향의 `brief`, 기존 주석의 AnnotationId 중 하나다. 글 변경 후 1초 타이머를 한 번 예약하고 선택 전·클립 변경 전·닫기 시점에 바로 보관한다. 클립 변경 도중 보관이 실패하면 탭 메모리에 경로와 키를 보존하며, 돌아왔을 때 메모리의 글을 먼저 되살린다. Service와 Store는 검사 커맨드렛의 잠금과 독립적으로 키 하나를 반영하고 `.next`로 파일을 교체한다. 리뷰 생성·요약·테이크 정리는 임시 글에 접근하지 않는다.
+
 입력 위젯은 PNG 바이트나 원본 파일 경로를 메모리에 보관한다. 주석 저장은 Apply가 결정한 AnnotationId로 이미지를 가져오고, 모든 이미지 저장이 성공한 경우에만 리뷰 transaction을 시작한다. 탭은 성공한 내용 편집 후 입력을 비우며 새로고침이나 행 상태 변경에서는 입력을 유지한다. 읽기 오류 중 선택 ID를 보존하며 방향 글 비교는 CRLF를 LF로 정규화한다. 외부 방향 변경과 입력 충돌을 안내한다. 포즈 지시 텍스트의 사람이 작성한 부분과 서명된 부모 공간 수치는 순수 Notes 함수에서 나눈다.
 
 ### AI 확인 요청 (R12)
@@ -74,6 +76,12 @@ Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한
 
 Editing::Apply의 reply는 Reply·Images만 편집하며 Service가 새 이미지를 가져온 뒤 open으로 설정한다. 답변 글이 변경된 경우에도 open으로 설정한다. 기존 이미지 해제와 변경 없는 저장은 상태를 유지한다. 범위가 벗어난 AI 주석도 답변할 수 있다. 탭은 대기 행을 먼저 표시하며 원래 배열 순서를 유지한다. 답변 저장 성공 뒤 선택·글은 유지하고 첨부 예정 이미지만 비운다. 요약은 답변됨을 기존 지적에, 대기·확인됨을 별도 제목에 표시한다. 확인됨은 다음 take에 이월하지 않으며 CheckStatus는 검사로 결정한다.
 
+### 모든 클립의 확인 요청 (R17)
+
+Store는 기본 출력 폴더의 에셋별 최대 번호 테이크에서 review.json을 하나만 읽는다. 기존 JSON 변환·검증을 거치며 누락·저장 표시·경로 불일치는 읽지 못한 기록으로 센다. Service는 에셋을 로드하지 않고 패키지를 확인한 뒤 대기 요청만 뽑는다. 에셋 경로·시작 프레임·AnnotationId 정렬과 다음 항목 탐색은 위젯 없이 호출할 수 있다.
+
+주석 탭이 목록을 소유한다. 탭을 열거나 목록을 펼치거나 목록의 새로고침을 누를 때 전체를 읽는다. 일반 탭 Refresh에서는 성공적으로 읽은 현재 Bundle의 항목만 교체한다. 답변을 저장하면 다음 탐색에 쓸 마지막 위치를 기억한다. 이동은 임시 글 저장을 먼저 거치고 최신 리뷰의 같은 ID가 여전히 대기 중이면 기존 Select로 연결한다. 오래된 요청을 발견하면 상태를 알리고 목록을 다시 읽는다. 다른 클립의 괜찮음은 행의 ContentId로 기존 편집 서비스를 호출하고 성공한 행만 뺀다.
+
 ## 상호작용 대상
 
 에셋별 `targets.json`을 Store가 잠금 아래 읽고 검증한다. 엔진 어댑터가 본 이름과 로컬 변환으로 기준을 해석한 뒤 순수 Targets가 현재 포즈 및 직전 포즈의 검사 결과를 계산한다. 원본 포즈에는 세 대상 검사(box_contact, box_inside, partner_distance)를 적용하지 않는다. Findings는 메시지의 target 식별자로 개별 조건을 묶는다. Store는 리뷰 저장 후 take의 사본을 교체하며 주석 수정의 Markdown은 해당 사본을 읽는다.
@@ -81,6 +89,14 @@ Editing::Apply의 reply는 Reply·Images만 편집하며 Service가 새 이미�
 주석 탭의 TargetPanel이 애니메이션별 transient RF_Transactional 상태 객체를 강하게 소유한다. 배치 모드는 Persona scene으로 열린 패널을 찾아 선택과 변형을 전달한다. 드래그는 재생을 멈추고 트랜잭션 안에서 상태를 수정하며 종료 후 저장을 예약한다. Undo/Redo 및 드래그 취소 뒤 다음 틱의 실제 값이 마지막 디스크 값과 다를 때만 저장된다. 디스크가 외부에서 바뀌면 새로고침을 안내한다. 패널은 대상이 있을 때만 표시 콜백을 연결하고, 탭 종료·에셋 변경에서 원래 상태를 정리한다.
 
 targets.json v2는 Partners와 DistanceRules, 육면체의 partner 기준을 가진다. Model은 v1을 읽을 때 추가 필드만 빈 값으로 보완하며 저장은 v2다. TargetCompat는 메시·소켓을 해석하고 상대 포즈를 원본 키 시각에서 샘플한다. 패널 캐시는 애니메이션·메시별 샘플을 탭 진입/애니메이션 변경/새로고침까지 유지한다. 순수 PartnerScene은 장면 컴포넌트와 포즈를 결정한다. 검사·뷰포트·시트는 이 계산을 사용한다. 뷰포트는 살아 있는 내 본과 장면-월드 변환을 사용하며 시트는 장면 루트 XY를 뺀다. 상대 PoseableMesh는 탭 또는 시트 열이 소유하고 고스트의 본 매핑과 로컬 포즈 적용 경로를 재사용한다. `attach_me`의 자동 발 검사 제외는 Context와 Bundle.Clip에만 추가한다.
+
+## 무기 검사와 표시
+
+`JJAnimReviewWeapons`는 `ReviewWeapons/*.json` v1을 이름순으로 검증하고 스켈레톤과 클립이 일치하는 설정을 적용한다. `EngineCompat`는 스켈레톤 경로와 PhysicsAsset의 본별 모양을 제공한다. `body_overlap`과 모양 수집을 공유하며 무기 겹침은 기준 자세의 신체 겹침을 빼지 않는다. 계산은 저장 포즈의 컴포넌트 위치·회전만 사용한다. GUI에 적용하는 메시 오프셋은 별도다.
+
+Run은 무기 검사를 원본 비교에서 제외하고 직전 테이크의 포즈를 현재 설정으로 검사한다. 주석 또는 클립 방향 저장도 현재 설정에서 `review.md`의 무기 요약을 얻는다. 설정과 체크박스 상태는 리뷰 저장 형식에 포함하지 않는다.
+
+주석 탭의 대상 패널은 표시 중인 자동 무기 컴포넌트를 소유하며 기존 상자 표시와 포즈 갱신을 공유한다. 시트는 캡처 열마다 같은 부착 변환을 쓰며 무기 캡슐의 범위를 카메라 계산에 더한다. 이미 상자에서 표시한 메시가 있으면 자동 표시를 생략한다.
 
 ## 리뷰 생성 흐름
 
@@ -99,11 +115,13 @@ targets.json v2는 Partners와 DistanceRules, 육면체의 partner 기준을 가
 
 포즈는 source-frame 기반이며 component transform과 Raw root의 0초 대비 상대 root motion을 사용한다. JSON은 Euler 기반 DTO/schema v2를 사용하지만 내용 ID는 반올림한 quaternion 부호를 정규화하는 `pose_md5_v2` 정책이다. schema 번호와 해시 버전은 별개다.
 
-검사는 foot_sliding·penetration·pop·pop_distance·joint_limits·joint_range·body_speed·root_discontinuity·loop_mismatch·socket_drift·limb_direction·limb_flip·body_overlap 열세 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). pop·pop_distance·root_discontinuity·limb_flip은 남는 튐의 두 샘플 또는 돌아오는 튐의 한 샘플 범위를 보존한다. EngineCompat가 기준 자세의 팔다리 축과 PhysicsAsset의 캡슐 근사 도형·기준 겹침을 순수 CheckContext에 채운다. Evaluate는 현재·원본·직전 포즈에 같은 컨텍스트를 사용하며 limb_direction 및 limb_flip 지적을 가운데 본으로, body_overlap 지적을 본 쌍별 with= 메시지로 묶는다.
+검사는 foot_sliding·penetration·pop·pop_distance·joint_limits·joint_range·body_speed·arm_still·root_discontinuity·loop_mismatch·socket_drift·limb_direction·limb_flip·body_overlap 열네 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). pop·pop_distance·root_discontinuity·limb_flip은 남는 튐의 두 샘플 또는 돌아오는 튐의 한 샘플 범위를 보존한다. EngineCompat가 기준 자세의 팔다리 축과 PhysicsAsset의 캡슐 근사 도형·기준 겹침을 순수 CheckContext에 채운다. Evaluate는 현재·원본·직전 포즈에 같은 컨텍스트를 사용하며 limb_direction 및 limb_flip 지적을 가운데 본으로, body_overlap 지적을 본 쌍별 with= 메시지로 묶는다.
 
 `joint_range`는 Service가 고른 기준과 EngineCompat가 구성한 현재 스켈레톤의 컴포넌트 공간 기준 자세를 사용한다. `JJAnimReviewJointRange`가 기준 자세와 샘플을 측정하고, Checks가 TimeSeconds로 1/30초 지속을 확인한다. Findings는 같은 본·방향·기준값의 모든 구간을 보존한다. 원본과는 최대 초과량으로 비교하고, 직전 테이크와는 심한 구간부터 차례로 짝지어 비교한다. 인접 프레임 병합을 사용하는 다른 검사는 직전 결과와 비교해 합친다.
 
 `body_speed`는 Checks에서 `joint_range`와 같은 적용 조건을 확인한다. `JJAnimReviewBodySpeed`는 컴포넌트 포즈의 두 끝으로 약 1/15초 평균 속도를 구해 부위와 좌우별 최대 창을 보존한다. Checks가 기준 대비 백분율로 등급을 정하고, Findings는 (검사, 본, 단위, 부위와 기준 속도)로 원본·직전 테이크와 비교한다. 같은 본을 쓰는 손목과 손, 골반 세 부위의 지적은 각각 표시한다.
+
+`arm_still`은 `spine_05` 최단 회전 변화와 가슴에 상대적인 위팔·아래팔 방향 변화 중 큰 값을 각각 누적한다. 각 시작의 가장 짧은 0.4초 창을 검사하고 같은 팔의 겹친 창을 합친다. `limb_flip`의 축과 극은 팔이면 `spine_05`, 다리면 `pelvis` 회전을 뺀 공간에서 구하며 기준 본이 없을 때 컴포넌트 공간을 쓴다. `limb_direction`의 굽힘과 로컬 법선은 기존 공간에서 계산한다.
 
 pop·pop_distance·root_discontinuity는 공통 벡터 초과분 계산을 사용한다. 위치와 회전 변화를 원본 프레임 분량으로 환산하며, pop_distance는 Pose의 부모 인덱스와 Context의 팔 Upper 본을 통해 자손까지 기준을 2배로 적용한다. limb_flip은 1/30초 기준의 스칼라 변화량과 두 구간 순변화를 비교한다. Markdown은 정렬된 지적 중 pop·pop_distance만 이름 기반 부위와 대표 지적의 최대값 프레임 범위로 묶고 모든 합계는 원래 지적 수를 유지한다. 커맨드렛의 -Assets는 인자 전체를 먼저 검증하고 Run을 순차 호출하며, 각 호출 종료 후 다음 클립 전 EngineCompat에서 가비지 컬렉션을 수행한다(A58).
 

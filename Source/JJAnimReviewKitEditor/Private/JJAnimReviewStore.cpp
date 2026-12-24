@@ -47,6 +47,20 @@ namespace JJAnimReviewStorePrivate
             && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Object)
             && Object && Object->TryGetStringField(TEXT("asset"), Asset);
     }
+
+    bool ReadReview(const FString& Path, FJJReviewBundle& Bundle, FString& Error)
+    {
+        FString Json;
+        return FFileHelper::LoadFileToString(Json, *Path)
+            && JJAnimReviewModel::FromJson(Json, Bundle, Error)
+            && JJAnimReviewModel::ValidateBundle(Bundle, Error);
+    }
+
+    bool HasPendingWrite(const FString& Directory)
+    {
+        return IFileManager::Get().FileExists(*(Directory / TEXT(".transaction")))
+            || IFileManager::Get().FileExists(*(Directory / TEXT(".uncommitted")));
+    }
 }
 
 FJJAnimReviewStore::~FJJAnimReviewStore()
@@ -76,6 +90,60 @@ bool FJJAnimReviewStore::ResolveOutputRoot(const FString& Requested, FString& Ou
     {
         Error = TEXT("Output must remain inside Project/Saved/JJAnimReview");
         return false;
+    }
+    return true;
+}
+
+bool FJJAnimReviewStore::ScanLatest(const FString& OutputRoot, TArray<FJJReviewBundle>& Bundles,
+    int32& Unreadable, FString& Error)
+{
+    using namespace JJAnimReviewStorePrivate;
+
+    Bundles.Reset();
+    Unreadable = 0;
+    FString Root;
+    if (!ResolveOutputRoot(OutputRoot, Root, Error))
+    {
+        return false;
+    }
+
+    TArray<FString> AssetFolders;
+    IFileManager::Get().FindFiles(AssetFolders, *(Root / TEXT("*")), false, true);
+    for (const FString& Folder : AssetFolders)
+    {
+        const FString AssetPath = Root / Folder;
+        TArray<FString> Takes;
+        IFileManager::Get().FindFiles(Takes, *(AssetPath / TEXT("take_*")), false, true);
+        FString Latest;
+        int32 LatestNumber = 0;
+        for (const FString& Take : Takes)
+        {
+            int32 Number = 0;
+            if (JJAnimReviewModel::ParseTakeName(Take, Number) && Number > LatestNumber)
+            {
+                Latest = Take;
+                LatestNumber = Number;
+            }
+        }
+        if (Latest.IsEmpty())
+        {
+            continue;
+        }
+
+        const FString Directory = AssetPath / Latest;
+        FJJReviewBundle Bundle;
+        FString ReadError;
+        if (HasPendingWrite(Directory)
+            || !ReadReview(Directory / TEXT("review.json"), Bundle, ReadError)
+            || HasPendingWrite(Directory)
+            || Bundle.Take != Latest
+            || !JJAnimReviewModel::AssetDirectoryKey(Bundle.Asset).Equals(Folder, ESearchCase::IgnoreCase))
+        {
+            ++Unreadable;
+            continue;
+        }
+
+        Bundles.Add(MoveTemp(Bundle));
     }
     return true;
 }
@@ -236,11 +304,8 @@ bool FJJAnimReviewStore::ReadTakes(TArray<FJJReviewBundle>& Takes, FString& Erro
             Error = TEXT("Take is missing review.json: ") + Directory + JJAnimReviewStorePrivate::RecoveryHint(Directory);
             return false;
         }
-        FString Json;
         FJJReviewBundle Bundle;
-        if (!FFileHelper::LoadFileToString(Json, *ReviewPath)
-            || !JJAnimReviewModel::FromJson(Json, Bundle, Error)
-            || !JJAnimReviewModel::ValidateBundle(Bundle, Error))
+        if (!JJAnimReviewStorePrivate::ReadReview(ReviewPath, Bundle, Error))
         {
             Error = TEXT("Cannot read existing take ") + Name + TEXT(": ") + Error
                 + JJAnimReviewStorePrivate::RecoveryHint(Directory);
@@ -314,6 +379,105 @@ bool FJJAnimReviewStore::SaveBrief(const FJJReviewBrief& Brief, FString& Error) 
                 Error = TEXT("클립 방향을 저장했지만 사용하지 않는 이미지 정리에 실패했습니다.");
             }
         }
+    }
+    return true;
+}
+
+bool FJJAnimReviewStore::ReadDrafts(FJJReviewDrafts& Drafts, FString& Error) const
+{
+    const FString Path = AssetDirectory / TEXT("draft.json");
+    Drafts = FJJReviewDrafts();
+    Drafts.Asset = CanonicalAsset;
+    if (!IFileManager::Get().FileExists(*Path) && !IFileManager::Get().DirectoryExists(*Path))
+    {
+        return true;
+    }
+
+    FString Json;
+    FString Details;
+    FJJReviewDrafts Read;
+    if (FFileHelper::LoadFileToString(Json, *Path)
+        && JJAnimReviewModel::FromJson(Json, Read, Details)
+        && JJAnimReviewModel::ValidateDrafts(Read, CanonicalAsset, Details))
+    {
+        Drafts = MoveTemp(Read);
+        return true;
+    }
+
+    // A65: quarantine the unreadable file before accepting any new draft.
+    const FString Broken = Path + TEXT(".broken");
+    if (!IFileManager::Get().FileExists(*Path)
+        || !MoveFileExW(*Path, *Broken, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        Error = TEXT("임시 보관 파일을 읽거나 옮길 수 없습니다. ") + Path + TEXT(" ") + Details;
+        return false;
+    }
+    Error = TEXT("읽을 수 없는 임시 보관 파일을 옮겼습니다. ") + Broken + TEXT(" ") + Details;
+    return true;
+}
+
+bool FJJAnimReviewStore::SaveDraft(const FJJReviewDraft& Draft, FString& Error) const
+{
+    using namespace JJAnimReviewStorePrivate;
+    FJJReviewDrafts Drafts;
+    if (!ReadDrafts(Drafts, Error))
+    {
+        return false;
+    }
+    const FString Path = AssetDirectory / TEXT("draft.json");
+    const int32 Index = Drafts.Drafts.IndexOfByPredicate([&](const FJJReviewDraft& Item)
+    {
+        return Item.Key.Equals(Draft.Key, ESearchCase::CaseSensitive);
+    });
+    if (Draft.Text.IsEmpty())
+    {
+        if (Index != INDEX_NONE)
+        {
+            Drafts.Drafts.RemoveAt(Index);
+        }
+        if (Drafts.Drafts.IsEmpty())
+        {
+            if (!IFileManager::Get().Delete(*Path, false, false, true))
+            {
+                Error = TEXT("임시 보관 파일을 지울 수 없습니다. ") + Path;
+                return false;
+            }
+            return true;
+        }
+        if (Index == INDEX_NONE)
+        {
+            return true;
+        }
+    }
+    else if (Index == INDEX_NONE)
+    {
+        Drafts.Drafts.Add(Draft);
+    }
+    else
+    {
+        FJJReviewDraft& Existing = Drafts.Drafts[Index];
+        if (Existing.Text.Equals(Draft.Text, ESearchCase::CaseSensitive)
+            && Existing.BaseText.Equals(Draft.BaseText, ESearchCase::CaseSensitive)
+            && Existing.StartFrame == Draft.StartFrame && Existing.EndFrame == Draft.EndFrame)
+        {
+            return true;
+        }
+        Existing = Draft;
+    }
+
+    if (!JJAnimReviewModel::ValidateDrafts(Drafts, CanonicalAsset, Error))
+    {
+        return false;
+    }
+    const FString Staged = Path + TEXT(".next");
+    FString Json;
+    // A65: only the annotation tab writes drafts, independently of bundle transactions.
+    if (!IFileManager::Get().MakeDirectory(*AssetDirectory, true)
+        || !JJAnimReviewModel::ToJson(Drafts, Json) || !SaveText(Staged, Json)
+        || !MoveFileExW(*Staged, *Path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        Error = TEXT("임시 보관 파일을 저장할 수 없습니다. ") + Path;
+        return false;
     }
     return true;
 }

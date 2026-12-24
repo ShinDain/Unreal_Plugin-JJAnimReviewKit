@@ -29,9 +29,24 @@ struct FJJAnimReviewResponse
     TArray<FString> Warnings;
 };
 
+struct FJJReviewQuestion
+{
+    FString Asset;
+    FString Take;
+    FString ContentId;
+    FJJReviewAnnotation Annotation;
+};
+
 namespace JJAnimReviewService
 {
+    bool ReadQuestions(TArray<FJJReviewQuestion>& Out, int32& Unreadable, FString& Error);
+    void AppendQuestions(const FJJReviewBundle& Bundle, TArray<FJJReviewQuestion>& Out);
+    void SortQuestions(TArray<FJJReviewQuestion>& Questions);
+    int32 NextQuestion(const TArray<FJJReviewQuestion>& Questions, const FString& Asset,
+        const FString& SelectedId, const FJJReviewQuestion* LastPosition);
     bool ReadBrief(const FString& Asset, FJJReviewBrief& Brief, FString& Error);
+    bool ReadDrafts(const FString& Asset, FJJReviewDrafts& Out, FString& Error);
+    bool SaveDraft(const FString& Asset, const FJJReviewDraft& Draft, FString& Error);
     bool SaveBrief(const FString& Asset, const FJJReviewBrief& Expected, const FJJReviewBrief& Brief,
         const TArray<FJJReviewNewImage>& NewImages, FString& Error);
     bool ReadTargets(const FString& Asset, FJJReviewTargets& Targets, FString& Error);
@@ -41,9 +56,10 @@ namespace JJAnimReviewService
     // Read-only pose of one retained take (default output folder) for the R4 wire ghost.
     bool ReadTakePose(const FString& Asset, const FString& Take, FJJReviewPoseData& Pose, FString& Error);
     bool EditAnnotation(const FString& Asset, const FString& ExpectedContentId,
-        FJJReviewAnnotation Annotation, const FString& Operation, FString& Error);
+        FJJReviewAnnotation Annotation, const FString& Operation, FString& Error, FString* SavedId = nullptr);
     bool EditAnnotationWithImages(const FString& Asset, const FString& ExpectedContentId,
-        FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images, FString& Error);
+        FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images,
+        FString& Error, FString* SavedId = nullptr);
     bool EditAnnotationWithImage(const FString& Asset, const FString& ExpectedContentId,
         FJJReviewAnnotation Annotation, const FString& Operation, const FString& SourceImage, FString& Error);
 }

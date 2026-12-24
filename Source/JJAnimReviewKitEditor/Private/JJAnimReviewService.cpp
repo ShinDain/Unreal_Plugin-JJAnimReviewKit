@@ -11,9 +11,76 @@
 #include "JJAnimReviewComparison.h"
 #include "JJAnimReviewFindings.h"
 #include "JJAnimReviewMontage.h"
+#include "JJAnimReviewTargets.h"
+#include "JJAnimReviewWeapons.h"
 
 namespace JJAnimReviewServicePrivate
 {
+    FString SummaryLine(const FString& TargetLine, const FString& Asset, UAnimSequence* Animation = nullptr)
+    {
+        TArray<FJJReviewWeapon> Weapons;
+        FString Error;
+        if (!JJAnimReviewEngineCompat::LoadWeaponSettings(Weapons, Error))
+        {
+            return JJAnimReviewWeapons::SummaryLine(TargetLine, Weapons, true);
+        }
+        if (!Weapons.ContainsByPredicate([&Asset](const FJJReviewWeapon& Weapon)
+            {
+                return JJAnimReviewWeapons::Matches(Asset, Weapon.Clips);
+            }))
+        {
+            return TargetLine;
+        }
+        if (!Animation)
+        {
+            Animation = JJAnimReviewEngineCompat::LoadAnimation(Asset, Error);
+            if (!Animation)
+            {
+                return JJAnimReviewWeapons::SummaryLine(TargetLine, Weapons, true);
+            }
+        }
+        JJAnimReviewEngineCompat::FilterWeaponSettings(Animation, Asset, Weapons);
+        return JJAnimReviewWeapons::SummaryLine(TargetLine, Weapons);
+    }
+
+    bool QuestionBefore(const FJJReviewQuestion& A, const FJJReviewQuestion& B)
+    {
+        const int32 AssetOrder = A.Asset.Compare(B.Asset, ESearchCase::IgnoreCase);
+        if (AssetOrder != 0)
+        {
+            return AssetOrder < 0;
+        }
+        if (A.Annotation.Frame != B.Annotation.Frame)
+        {
+            return A.Annotation.Frame < B.Annotation.Frame;
+        }
+        return A.Annotation.AnnotationId.Compare(B.Annotation.AnnotationId, ESearchCase::CaseSensitive) < 0;
+    }
+
+    bool HasCommaSeparatedSkip(const FString& Reason)
+    {
+        static const FJJReviewProfileSettings Defaults;
+        for (int32 Comma = 0; Comma + 1 < Reason.Len(); ++Comma)
+        {
+            if (Reason[Comma] != TEXT(','))
+            {
+                continue;
+            }
+            const int32 Colon = Reason.Find(TEXT(":"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Comma + 1);
+            if (Colon == INDEX_NONE)
+            {
+                break;
+            }
+            const FString Candidate = Reason.Mid(Comma + 1, Colon - Comma - 1).TrimStartAndEnd();
+            if (Defaults.Checks.Contains(FName(*Candidate)) || JJAnimReviewTargets::IsTargetCheck(Candidate)
+                || JJAnimReviewWeapons::IsCheck(Candidate))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool UpdateClip(const FJJAnimReviewRequest& Request, UAnimSequence* Animation,
         FJJReviewClipInfo& Clip, FString& Error)
     {
@@ -77,6 +144,11 @@ namespace JJAnimReviewServicePrivate
                         Error = TEXT("Skip requires check:reason: ") + Entry;
                         return false;
                     }
+                    if (HasCommaSeparatedSkip(Skip.Reason))
+                    {
+                        Error = TEXT("-Skip 항목은 ';'로 구분하세요: ") + Entry;
+                        return false;
+                    }
                     Skip.Check.TrimStartAndEndInline();
                     Skip.Reason.TrimStartAndEndInline();
                     Clip.SkipChecks.Add(MoveTemp(Skip));
@@ -131,6 +203,32 @@ namespace JJAnimReviewServicePrivate
         }
         return Findings;
     }
+}
+
+bool JJAnimReviewService::ReadDrafts(const FString& Asset, FJJReviewDrafts& Out, FString& Error)
+{
+    if (!IsInGameThread())
+    {
+        Error = TEXT("Game thread required");
+        return false;
+    }
+    FString Canonical;
+    FJJAnimReviewStore Store;
+    return JJAnimReviewEngineCompat::NormalizeAssetPath(Asset, Canonical, Error)
+        && Store.OpenReadOnly(FString(), Canonical, Error) && Store.ReadDrafts(Out, Error);
+}
+
+bool JJAnimReviewService::SaveDraft(const FString& Asset, const FJJReviewDraft& Draft, FString& Error)
+{
+    if (!IsInGameThread())
+    {
+        Error = TEXT("Game thread required");
+        return false;
+    }
+    FString Canonical;
+    FJJAnimReviewStore Store;
+    return JJAnimReviewEngineCompat::NormalizeAssetPath(Asset, Canonical, Error)
+        && Store.OpenReadOnly(FString(), Canonical, Error) && Store.SaveDraft(Draft, Error);
 }
 
 bool JJAnimReviewService::ReadBrief(const FString& Asset, FJJReviewBrief& Brief, FString& Error)
@@ -202,7 +300,8 @@ bool JJAnimReviewService::SaveBrief(const FString& Asset, const FJJReviewBrief& 
         FString SnapshotError;
         const FString TargetLine = Store.ReadTargets(Snapshot, SnapshotError, Latest.Take)
             ? JJAnimReviewTargets::TargetLine(Snapshot) : TEXT("대상: 사본을 읽을 수 없음");
-        bSummarySaved = Store.ReadPose(Latest, Pose, SummaryError) && Store.Save(Latest, Pose, SummaryError, TargetLine);
+        const FString SummaryLine = JJAnimReviewServicePrivate::SummaryLine(TargetLine, Canonical);
+        bSummarySaved = Store.ReadPose(Latest, Pose, SummaryError) && Store.Save(Latest, Pose, SummaryError, SummaryLine);
     }
     if (!bSummarySaved)
     {
@@ -254,6 +353,84 @@ bool JJAnimReviewService::SaveTargets(const FString& Asset, const FJJReviewTarge
         return false;
     }
     return Store.SaveTargets(Targets, Error);
+}
+
+bool JJAnimReviewService::ReadQuestions(TArray<FJJReviewQuestion>& Out, int32& Unreadable, FString& Error)
+{
+    Out.Reset();
+    Unreadable = 0;
+    if (!IsInGameThread())
+    {
+        Error = TEXT("Game thread required");
+        return false;
+    }
+
+    TArray<FJJReviewBundle> Bundles;
+    if (!FJJAnimReviewStore::ScanLatest(FString(), Bundles, Unreadable, Error))
+    {
+        return false;
+    }
+    for (const FJJReviewBundle& Bundle : Bundles)
+    {
+        if (JJAnimReviewEngineCompat::AnimationPackageExists(Bundle.Asset))
+        {
+            AppendQuestions(Bundle, Out);
+        }
+    }
+    SortQuestions(Out);
+    return true;
+}
+
+void JJAnimReviewService::AppendQuestions(const FJJReviewBundle& Bundle, TArray<FJJReviewQuestion>& Out)
+{
+    for (const FJJReviewAnnotation& Item : Bundle.Annotations)
+    {
+        if (JJAnimReviewNotes::IsPendingAI(Item))
+        {
+            FJJReviewQuestion& Question = Out.AddDefaulted_GetRef();
+            Question.Asset = Bundle.Asset;
+            Question.Take = Bundle.Take;
+            Question.ContentId = Bundle.ContentId;
+            Question.Annotation = Item;
+        }
+    }
+}
+
+void JJAnimReviewService::SortQuestions(TArray<FJJReviewQuestion>& Questions)
+{
+    Questions.Sort(JJAnimReviewServicePrivate::QuestionBefore);
+}
+
+int32 JJAnimReviewService::NextQuestion(const TArray<FJJReviewQuestion>& Questions, const FString& Asset,
+    const FString& SelectedId, const FJJReviewQuestion* LastPosition)
+{
+    if (Questions.IsEmpty())
+    {
+        return INDEX_NONE;
+    }
+    const int32 SelectedIndex = Questions.IndexOfByPredicate([&](const FJJReviewQuestion& Question)
+    {
+        return Question.Asset.Equals(Asset, ESearchCase::IgnoreCase)
+            && Question.Annotation.AnnotationId == SelectedId;
+    });
+    if (SelectedIndex != INDEX_NONE)
+    {
+        return (SelectedIndex + 1) % Questions.Num();
+    }
+    if (LastPosition && LastPosition->Asset.Equals(Asset, ESearchCase::IgnoreCase))
+    {
+        const int32 FollowingIndex = Questions.IndexOfByPredicate([LastPosition](const FJJReviewQuestion& Question)
+        {
+            return JJAnimReviewServicePrivate::QuestionBefore(*LastPosition, Question);
+        });
+        return FollowingIndex == INDEX_NONE ? 0 : FollowingIndex;
+    }
+
+    const int32 FirstInAsset = Questions.IndexOfByPredicate([&Asset](const FJJReviewQuestion& Question)
+    {
+        return Question.Asset.Equals(Asset, ESearchCase::IgnoreCase);
+    });
+    return FirstInAsset == INDEX_NONE ? 0 : FirstInAsset;
 }
 
 bool JJAnimReviewService::ReadLatest(const FString& Asset, FJJReviewBundle& Bundle,
@@ -316,9 +493,9 @@ bool JJAnimReviewService::ReadTakePose(const FString& Asset, const FString& Take
 }
 
 bool JJAnimReviewService::EditAnnotation(const FString& Asset, const FString& ExpectedContentId,
-    FJJReviewAnnotation Annotation, const FString& Operation, FString& Error)
+    FJJReviewAnnotation Annotation, const FString& Operation, FString& Error, FString* SavedId)
 {
-    return EditAnnotationWithImages(Asset, ExpectedContentId, MoveTemp(Annotation), Operation, {}, Error);
+    return EditAnnotationWithImages(Asset, ExpectedContentId, MoveTemp(Annotation), Operation, {}, Error, SavedId);
 }
 
 bool JJAnimReviewService::EditAnnotationWithImage(const FString& Asset, const FString& ExpectedContentId,
@@ -333,7 +510,8 @@ bool JJAnimReviewService::EditAnnotationWithImage(const FString& Asset, const FS
 }
 
 bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const FString& ExpectedContentId,
-    FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images, FString& Error)
+    FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images,
+    FString& Error, FString* SavedId)
 {
     if (!IsInGameThread())
     {
@@ -436,7 +614,8 @@ bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const F
     FString SnapshotError;
     const FString TargetLine = Store.ReadTargets(Snapshot, SnapshotError, Bundle.Take)
         ? JJAnimReviewTargets::TargetLine(Snapshot) : TEXT("대상: 사본을 읽을 수 없음");
-    if (!Store.Save(Bundle, Pose, Error, TargetLine))
+    const FString SummaryLine = JJAnimReviewServicePrivate::SummaryLine(TargetLine, Canonical, Animation);
+    if (!Store.Save(Bundle, Pose, Error, SummaryLine))
     {
         Store.RemoveImportedImages(Imported);
         return false;
@@ -444,6 +623,18 @@ bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const F
     Takes.Last() = Bundle;
     TArray<FString> Warnings;
     Store.Prune(Takes, Warnings);
+    if (SavedId)
+    {
+        SavedId->Reset();
+        if (Operation == TEXT("add"))
+        {
+            *SavedId = Bundle.Annotations.Last().AnnotationId;
+        }
+        else if (Operation != TEXT("delete") && Bundle.Annotations.IsValidIndex(EditedIndex))
+        {
+            *SavedId = Bundle.Annotations[EditedIndex].AnnotationId;
+        }
+    }
     return true;
 }
 
@@ -466,6 +657,12 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     if (!JJAnimReviewEngineCompat::NormalizeAssetPath(Request.Asset, Asset, Response.Error)
         || (!Request.Profile.IsEmpty() && !JJAnimReviewEngineCompat::NormalizeAssetPath(Request.Profile, Profile, Response.Error))
         || !FJJAnimReviewStore::ResolveOutputRoot(Request.Output, OutputRoot, Response.Error))
+    {
+        return Response;
+    }
+
+    TArray<FJJReviewWeapon> Weapons;
+    if (!JJAnimReviewEngineCompat::LoadWeaponSettings(Weapons, Response.Error))
     {
         return Response;
     }
@@ -514,6 +711,7 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         return Response;
     }
+    JJAnimReviewEngineCompat::FilterWeaponSettings(Animation, Asset, Weapons);
     FJJReviewBundle Bundle;
     Bundle.Asset = Asset;
     if (!JJAnimReviewEngineCompat::ResolveProfile(Animation, Profile, Bundle.ProfileSettings,
@@ -565,7 +763,8 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         }
     }
     const FString& JointStandard = JJAnimReviewModel::ResolveJointStandard(Bundle.ProfileSettings, Clip);
-    FJJReviewCheckContext Context = JJAnimReviewEngineCompat::CheckContext(Animation, Bundle.ProfileSettings, JointStandard);
+    FJJReviewCheckContext Context = JJAnimReviewEngineCompat::CheckContext(Animation, Bundle.ProfileSettings,
+        JointStandard, !Weapons.IsEmpty());
     Context.SkipChecks = Clip.SkipChecks;
     if (Clip.Loop == TEXT("loop"))
     {
@@ -579,7 +778,16 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         if (Partner.Align == TEXT("attach_me"))
         {
-            for (const FString& Check : {FString(TEXT("foot_sliding")), FString(TEXT("penetration"))})
+            TArray<FString> Checks =
+            {
+                TEXT("foot_sliding"),
+                TEXT("penetration")
+            };
+            if (!Weapons.IsEmpty())
+            {
+                Checks.Add(TEXT("weapon_floor"));
+            }
+            for (const FString& Check : Checks)
             {
                 if (!Context.SkipChecks.ContainsByPredicate([&](const FJJReviewSkippedCheck& Skip)
                 {
@@ -596,9 +804,10 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         }
     }
     const FJJReviewResolvedTargets Resolved = JJAnimReviewEngineCompat::ResolveTargets(Animation, Targets);
-    const FString TargetLine = JJAnimReviewTargets::TargetLine(Targets);
+    const FString TargetLine = JJAnimReviewWeapons::SummaryLine(JJAnimReviewTargets::TargetLine(Targets), Weapons);
     Bundle.Checks = JJAnimReviewChecks::Evaluate(Pose, Bundle.ProfileSettings, Context);
     Bundle.Checks.Append(JJAnimReviewTargets::Evaluate(Resolved, Pose, Clip.SkipChecks, Bundle.Warnings));
+    Bundle.Checks.Append(JJAnimReviewWeapons::Evaluate(Asset, Weapons, Pose, Context, Bundle.ProfileSettings.GroundHeightCm));
     Bundle.Warnings.Append(Context.Warnings);
     Bundle.Findings = JJAnimReviewFindings::Group(Bundle.Checks);
     const TArray<FJJReviewFinding> Sources = JJAnimReviewServicePrivate::SourceFindings(Animation, Pose, Bundle, Context);
@@ -637,6 +846,8 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
                     auto PreviousChecks = JJAnimReviewChecks::Evaluate(PreviousPose, Bundle.ProfileSettings, Context);
                     TArray<FString> PreviousWarnings;
                     PreviousChecks.Append(JJAnimReviewTargets::Evaluate(Resolved, PreviousPose, Clip.SkipChecks, PreviousWarnings));
+                    PreviousChecks.Append(JJAnimReviewWeapons::Evaluate(Asset, Weapons, PreviousPose, Context,
+                        Bundle.ProfileSettings.GroundHeightCm));
                     PreviousFindings = JJAnimReviewFindings::Group(PreviousChecks);
                     ComparedTake = &Previous;
                     Bundle.Warnings.Add(TEXT("Compared with ") + Previous.Take + TEXT(" in component space; includes root motion. Maxima may occur at different frames."));
@@ -668,7 +879,8 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         {
             Capture.ForwardYawOffset = Bundle.ProfileSettings.ForwardYawOffset;
         }
-        if (JJAnimReviewEngineCompat::CaptureSheetWithNotes(Animation, Pose, Capture, Bundle.Annotations, Filename, Reason, &Resolved))
+        if (JJAnimReviewEngineCompat::CaptureSheetWithNotes(Animation, Pose, Capture, Bundle.Annotations,
+            Filename, Reason, &Resolved, &Weapons))
         {
             Bundle.Images.AddUnique(TEXT("sheet.png"));
             if (!Reason.IsEmpty())

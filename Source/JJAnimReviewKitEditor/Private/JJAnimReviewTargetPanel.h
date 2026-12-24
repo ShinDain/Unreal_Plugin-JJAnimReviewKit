@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JJAnimReviewTargets.h"
+#include "JJAnimReviewWeaponTypes.h"
 #include "Components/LineBatchComponent.h"
 #include "EditorUndoClient.h"
 #include "Widgets/SCompoundWidget.h"
@@ -88,6 +89,8 @@ private:
     void RebuildRows();
     void Resolve();
     void ResetDrawing();
+    void ResetWeaponDisplays(bool bAutomaticOnly = false);
+    void RefreshAutomaticWeapons();
     void Draw();
     void UpdateWeaponTransforms();
 
@@ -162,8 +165,15 @@ private:
     TArray<TStrongObjectPtr<UTextRenderComponent>> Labels;
     struct FWeaponDisplay
     {
-        int32 BoxIndex = INDEX_NONE;
+        FName Bone;
+        FTransform Local = FTransform::Identity;
+        FString MeshPath;
         TStrongObjectPtr<UMeshComponent> Component;
     };
     TArray<FWeaponDisplay> Weapons;
+    TArray<FWeaponDisplay> AutomaticWeapons;
+    TArray<FJJReviewWeapon> WeaponSettings;
+    TSet<FString> ReportedWeaponMeshes;
+    bool bShowWeapons = true;
+    bool bDrawingRegistered = false;
 };

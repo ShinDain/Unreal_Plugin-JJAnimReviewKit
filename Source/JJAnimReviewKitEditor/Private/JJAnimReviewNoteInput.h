@@ -14,6 +14,7 @@ public:
     }
         SLATE_ARGUMENT(FText, HintText)
         SLATE_ARGUMENT(TFunction<void(const FString&)>, Status)
+        SLATE_ARGUMENT(TFunction<void()>, Changed)
     SLATE_END_ARGS()
 
     void Construct(const FArguments& Args);
@@ -31,4 +32,6 @@ private:
     TArray<FJJReviewNewImage> Images;
     TArray<FString> Labels;
     TFunction<void(const FString&)> Status;
+    TFunction<void()> Changed;
+    bool bSettingText = false;
 };
