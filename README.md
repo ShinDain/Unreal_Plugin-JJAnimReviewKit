@@ -1,6 +1,6 @@
 # JJAnimReviewKit
 
-문서: [사용자 안내서](Docs/USER_GUIDE.ko.md) · [repo용 구현과 구조](Docs/ARCHITECTURE.ko.md)
+문서: [사용자 안내서](Docs/USER_GUIDE.ko.md) · [repo용 구현과 구조](Docs/ARCHITECTURE.ko.md) · [불편사항 기록](Docs/FEEDBACK.ko.md)
 
 UE 5.8 에디터 플러그인. AI가 만든 AnimSequence와 AnimMontage 경계를 **이미지 없이 숫자로 검사**하고, 사람이 판단할 연기·느낌은 **컨택트 시트 한 장 + 텍스트 주석**으로 AI에 전달한다. 에셋은 수정·저장하지 않고, 결과는 `Saved/JJAnimReview/` 아래 리뷰 묶음 또는 montage.md로 남는다.
 

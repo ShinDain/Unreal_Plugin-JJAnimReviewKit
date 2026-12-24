@@ -74,6 +74,10 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 
 - 에셋 폴더의 `draft.json`은 사용자가 아직 저장하지 않은 글이다. 사용자가 주석을 남겼다고 했는데 `review.md`에 없다면 그때만 확인하고, 쓰던 글이 있으면 사용자에게 저장을 요청한다. AI는 이 파일을 작업 지시로 사용하거나 수정하지 않는다.
 
+## 플러그인 불편사항 남기기
+
+리뷰 도구를 쓰다가 불편, 잘못된 지적, 빠진 기능, 오류를 겪으면 [Docs/FEEDBACK.ko.md](Docs/FEEDBACK.ko.md)를 읽고 그 문서의 방법대로 적는다. 적은 항목은 작업 보고에서도 알린다. 플러그인 코드는 고치지 않는다.
+
 ## 검사 14종 (기본 임계값, 프로필로 변경)
 
 | id | 내용 | 기본 |
