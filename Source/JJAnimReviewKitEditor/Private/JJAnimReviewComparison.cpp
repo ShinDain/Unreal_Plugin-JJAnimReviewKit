@@ -3,6 +3,8 @@
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewFindings.h"
 
+#include <initializer_list>
+
 FTransform JJAnimReviewComparison::AtTime(const FJJReviewPoseData& Pose, int32 Bone, double Time)
 {
     if (Pose.Samples.IsEmpty() || !Pose.BoneNames.IsValidIndex(Bone))
@@ -37,10 +39,80 @@ FTransform JJAnimReviewComparison::AtTime(const FJJReviewPoseData& Pose, int32 B
     return Result;
 }
 
-FJJReviewComparison JJAnimReviewComparison::Compare(const FJJReviewPoseData& Current,
-    const FJJReviewPoseData& Previous, int32 TopCount, double TranslationThreshold, double RotationThreshold,
-    const TArray<FString>& IgnoredBones)
+namespace JJAnimReviewComparisonPrivate
 {
+    FQuat ParentRotation(const FJJReviewPoseSample& Sample, int32 Bone, int32 Parent)
+    {
+        const FQuat Rotation = Sample.ComponentTransforms[Bone].ToTransform().GetRotation();
+        if (Parent == INDEX_NONE)
+        {
+            return Rotation;
+        }
+        return Sample.ComponentTransforms[Parent].ToTransform().GetRotation().Inverse() * Rotation;
+    }
+
+    bool StartsWithAny(const FString& Bone, std::initializer_list<const TCHAR*> Prefixes)
+    {
+        for (const TCHAR* Prefix : Prefixes)
+        {
+            if (Bone.StartsWith(Prefix))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    double Score(double Cm, double Degrees)
+    {
+        return FMath::Max(Cm, Degrees / 3.0);
+    }
+}
+
+FName JJAnimReviewComparison::Part(FName BoneName)
+{
+    using namespace JJAnimReviewComparisonPrivate;
+    const FString Bone = BoneName.ToString();
+    if (Bone.StartsWith(TEXT("weapon")))
+    {
+        return TEXT("무기");
+    }
+    if (StartsWithAny(Bone, { TEXT("head"), TEXT("neck") }))
+    {
+        return TEXT("머리");
+    }
+    if (StartsWithAny(Bone, { TEXT("pelvis"), TEXT("spine") }))
+    {
+        return TEXT("몸통");
+    }
+    if (Bone == TEXT("root"))
+    {
+        return TEXT("이동");
+    }
+
+    const bool bLeft = Bone.EndsWith(TEXT("_l"));
+    if (bLeft || Bone.EndsWith(TEXT("_r")))
+    {
+        if (StartsWithAny(Bone, { TEXT("thumb"), TEXT("index"), TEXT("middle"), TEXT("ring"), TEXT("pinky") }))
+        {
+            return bLeft ? FName(TEXT("왼손가락")) : FName(TEXT("오른손가락"));
+        }
+        if (StartsWithAny(Bone, { TEXT("clavicle"), TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand") }))
+        {
+            return bLeft ? FName(TEXT("왼팔")) : FName(TEXT("오른팔"));
+        }
+        if (StartsWithAny(Bone, { TEXT("thigh"), TEXT("calf"), TEXT("foot"), TEXT("ball") }))
+        {
+            return bLeft ? FName(TEXT("왼다리")) : FName(TEXT("오른다리"));
+        }
+    }
+    return TEXT("기타");
+}
+
+FJJReviewComparison JJAnimReviewComparison::Compare(const FJJReviewPoseData& Current,
+    const FJJReviewPoseData& Previous, const TArray<FString>& IgnoredBones)
+{
+    using namespace JJAnimReviewComparisonPrivate;
     FJJReviewComparison Result;
     FString Id;
     FString Error;
@@ -57,102 +129,103 @@ FJJReviewComparison JJAnimReviewComparison::Compare(const FJJReviewPoseData& Cur
     }
     if (!FMath::IsNearlyEqual(Current.DurationSeconds, Previous.DurationSeconds, 1.e-6))
     {
-        Result.Warnings.Add(TEXT("Take durations differ; comparison uses overlapping absolute time only."));
+        Result.Warnings.Add(FString::Printf(
+            TEXT("Take durations differ: 길이 %.2f→%.2f초. 같은 시각끼리 비교했으므로 시간이 밀린 만큼도 차이로 나온다."),
+            Previous.DurationSeconds, Current.DurationSeconds));
     }
-    const double Duration = FMath::Min(Current.DurationSeconds, Previous.DurationSeconds);
-    const int32 Count = FMath::Min(Current.Samples.Num(), 10000);
-    constexpr int32 RangesPerBone = 3;
-    constexpr int32 TotalRanges = 50;
-    int32 OmittedRanges = 0;
-    if (Count < Current.Samples.Num())
+
+    TArray<FName> Parts;
+    TArray<int32> PartByBone;
+    PartByBone.Init(INDEX_NONE, Current.BoneNames.Num());
+    for (int32 Bone = 0; Bone < Current.BoneNames.Num(); ++Bone)
     {
-        Result.Warnings.Add(TEXT("Take comparison limited to first 10000 current samples."));
-    }
-    for (int32 B = 0; B < Current.BoneNames.Num(); ++B)
-    {
-        if (JJAnimReviewFindings::IsIgnoredBone(Current.BoneNames[B], IgnoredBones))
+        const FName Name = Current.BoneNames[Bone];
+        if (!Name.ToString().Contains(TEXT("twist")) && !JJAnimReviewFindings::IsIgnoredBone(Name, IgnoredBones))
         {
-            continue;
-        }
-        FJJReviewPoseDifference Max;
-        Max.Bone = Current.BoneNames[B];
-        double BestScore = 0;
-        int32 Range = INDEX_NONE;
-        int32 BoneRanges = 0;
-        bool bInRange = false;
-        for (int32 I = 0; I < Count; ++I)
-        {
-            const auto& Sample = Current.Samples[I];
-            if (Sample.TimeSeconds > Duration)
-            {
-                break;
-            }
-            const FTransform A = Sample.ComponentTransforms[B].ToTransform();
-            const FTransform Z = AtTime(Previous, B, Sample.TimeSeconds);
-            const double Translation = FVector::Distance(A.GetTranslation(), Z.GetTranslation());
-            const double Rotation = FMath::RadiansToDegrees(A.GetRotation().AngularDistance(Z.GetRotation()));
-            Max.TranslationCm = FMath::Max(Max.TranslationCm, Translation);
-            Max.RotationDegrees = FMath::Max(Max.RotationDegrees, Rotation);
-            const double Score = FMath::Max(Translation / FMath::Max(TranslationThreshold, 1.e-6),
-                Rotation / FMath::Max(RotationThreshold, 1.e-6));
-            if (Score > BestScore)
-            {
-                Max.Frame = Sample.SourceFrame;
-                BestScore = Score;
-            }
-            if (Score > 1)
-            {
-                if (!bInRange)
-                {
-                    bInRange = true;
-                    if (BoneRanges < RangesPerBone && Result.Ranges.Num() < TotalRanges)
-                    {
-                        FJJReviewCheckResult Item;
-                        Item.Check = TEXT("take_difference");
-                        Item.Status = TEXT("warning");
-                        Item.Bone = Max.Bone;
-                        Item.StartFrame = Sample.SourceFrame;
-                        Item.Threshold = 1;
-                        Item.Unit = TEXT("ratio");
-                        Item.Message = TEXT("Normalized translation/rotation difference; component space, previous take");
-                        Range = Result.Ranges.Add(Item);
-                        ++BoneRanges;
-                    }
-                    else
-                    {
-                        ++OmittedRanges;
-                    }
-                }
-                if (Range != INDEX_NONE)
-                {
-                    Result.Ranges[Range].EndFrame = Sample.SourceFrame;
-                    Result.Ranges[Range].Measured = FMath::Max(Result.Ranges[Range].Measured, Score);
-                }
-            }
-            else
-            {
-                Range = INDEX_NONE;
-                bInRange = false;
-            }
-        }
-        if (BestScore > 1)
-        {
-            Result.Maxima.Add(Max);
+            PartByBone[Bone] = Parts.AddUnique(Part(Name));
         }
     }
-    if (OmittedRanges > 0)
+
+    TArray<FJJReviewTakeDifference> Differences;
+    Differences.SetNum(Parts.Num());
+    for (int32 Index = 0; Index < Parts.Num(); ++Index)
     {
-        Result.Warnings.Add(FString::Printf(TEXT("Comparison ranges omitted: %d (per bone %d, total %d)."),
-            OmittedRanges, RangesPerBone, TotalRanges));
+        Differences[Index].Part = Parts[Index].ToString();
+        Differences[Index].StartFrame = INDEX_NONE;
     }
-    Result.Maxima.Sort([&](const auto& A, const auto& B)
+
+    int32 High = 0;
+    for (const FJJReviewPoseSample& Sample : Current.Samples)
     {
-        return FMath::Max(A.TranslationCm / FMath::Max(TranslationThreshold, 1.e-6), A.RotationDegrees / FMath::Max(RotationThreshold, 1.e-6))
-            > FMath::Max(B.TranslationCm / FMath::Max(TranslationThreshold, 1.e-6), B.RotationDegrees / FMath::Max(RotationThreshold, 1.e-6));
+        while (High < Previous.Samples.Num() - 1 && Previous.Samples[High].TimeSeconds < Sample.TimeSeconds)
+        {
+            ++High;
+        }
+        const FJJReviewPoseSample& A = Previous.Samples[FMath::Max(0, High - 1)];
+        const FJJReviewPoseSample& B = Previous.Samples[High];
+        const double DeltaTime = B.TimeSeconds - A.TimeSeconds;
+        const double Alpha = DeltaTime > 0 ? FMath::Clamp((Sample.TimeSeconds - A.TimeSeconds) / DeltaTime, 0.0, 1.0) : 0.0;
+        TArray<FJJReviewTakeDifference> Peaks;
+        Peaks.SetNum(Parts.Num());
+        for (int32 Bone = 0; Bone < PartByBone.Num(); ++Bone)
+        {
+            const int32 PartIndex = PartByBone[Bone];
+            if (PartIndex == INDEX_NONE)
+            {
+                continue;
+            }
+
+            const FVector Position = FMath::Lerp(A.ComponentTransforms[Bone].ToTransform().GetLocation(),
+                B.ComponentTransforms[Bone].ToTransform().GetLocation(), Alpha);
+            const double Cm = FVector::Distance(Position, Sample.ComponentTransforms[Bone].ToTransform().GetLocation());
+            const int32 Parent = Current.ParentIndices[Bone];
+            const FQuat PreviousRotation = FQuat::FastLerp(ParentRotation(A, Bone, Parent),
+                ParentRotation(B, Bone, Parent), Alpha).GetNormalized();
+            const FQuat CurrentRotation = ParentRotation(Sample, Bone, Parent);
+            const double Dot = FMath::Min(1.0, FMath::Abs(CurrentRotation | PreviousRotation));
+            const double Degrees = FMath::RadiansToDegrees(2.0 * FMath::Acos(Dot));
+            FJJReviewTakeDifference& Peak = Peaks[PartIndex];
+            if (Score(Cm, Degrees) >= Score(Peak.MoveCm, Peak.RotationDegrees))
+            {
+                Peak.Bone = Current.BoneNames[Bone];
+            }
+            Peak.MoveCm = FMath::Max(Peak.MoveCm, Cm);
+            Peak.RotationDegrees = FMath::Max(Peak.RotationDegrees, Degrees);
+        }
+
+        for (int32 Index = 0; Index < Parts.Num(); ++Index)
+        {
+            const FJJReviewTakeDifference& Peak = Peaks[Index];
+            const double Severity = Score(Peak.MoveCm, Peak.RotationDegrees);
+            if (Severity <= 1.0)
+            {
+                continue;
+            }
+
+            FJJReviewTakeDifference& Difference = Differences[Index];
+            if (Difference.StartFrame == INDEX_NONE)
+            {
+                Difference.StartFrame = Sample.SourceFrame;
+            }
+            Difference.EndFrame = Sample.SourceFrame;
+            if (Severity >= Score(Difference.MoveCm, Difference.RotationDegrees))
+            {
+                Difference.Bone = Peak.Bone;
+                Difference.Frame = Sample.SourceFrame;
+            }
+            Difference.MoveCm = FMath::Max(Difference.MoveCm, Peak.MoveCm);
+            Difference.RotationDegrees = FMath::Max(Difference.RotationDegrees, Peak.RotationDegrees);
+        }
+    }
+
+    Differences.RemoveAll([](const FJJReviewTakeDifference& Difference)
+    {
+        return Difference.StartFrame == INDEX_NONE;
     });
-    if (Result.Maxima.Num() > FMath::Max(0, TopCount))
+    Differences.StableSort([](const FJJReviewTakeDifference& A, const FJJReviewTakeDifference& B)
     {
-        Result.Maxima.SetNum(FMath::Max(0, TopCount));
-    }
+        return Score(A.MoveCm, A.RotationDegrees) > Score(B.MoveCm, B.RotationDegrees);
+    });
+    Result.Differences = MoveTemp(Differences);
     return Result;
 }

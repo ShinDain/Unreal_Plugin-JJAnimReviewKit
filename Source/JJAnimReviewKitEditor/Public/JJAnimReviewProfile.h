@@ -22,18 +22,6 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewCheckSettings
 };
 
 USTRUCT(BlueprintType)
-struct JJANIMREVIEWKITEDITOR_API FJJReviewSocketBonePair
-{
-    GENERATED_BODY()
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
-    FName Socket;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
-    FName Bone;
-};
-
-USTRUCT(BlueprintType)
 struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
 {
     GENERATED_BODY()
@@ -63,9 +51,6 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
     TArray<FName> PenetrationBones;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
-    TArray<FJJReviewSocketBonePair> SocketBonePairs;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
     TArray<FString> IgnoredBones;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
@@ -75,7 +60,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewProfileSettings
     FString JointStandard = TEXT("none");
 
     // Stable keys: foot_sliding, penetration, pop, joint_limits, joint_range, body_speed, arm_still,
-    // root_discontinuity, loop_mismatch, socket_drift, limb_direction, limb_flip,
+    // root_discontinuity, loop_mismatch, limb_direction, limb_flip,
     // body_overlap, pop_distance. Units in PORTING.md.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Review")
     TMap<FName, FJJReviewCheckSettings> Checks;

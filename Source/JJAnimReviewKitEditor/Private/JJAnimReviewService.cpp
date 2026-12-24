@@ -50,9 +50,11 @@ namespace JJAnimReviewServicePrivate
         {
             return AssetOrder < 0;
         }
-        if (A.Annotation.Frame != B.Annotation.Frame)
+        const int32 StartA = JJAnimReviewNotes::Range(A.Annotation).X;
+        const int32 StartB = JJAnimReviewNotes::Range(B.Annotation).X;
+        if (StartA != StartB)
         {
-            return A.Annotation.Frame < B.Annotation.Frame;
+            return StartA < StartB;
         }
         return A.Annotation.AnnotationId.Compare(B.Annotation.AnnotationId, ESearchCase::CaseSensitive) < 0;
     }
@@ -385,7 +387,7 @@ void JJAnimReviewService::AppendQuestions(const FJJReviewBundle& Bundle, TArray<
 {
     for (const FJJReviewAnnotation& Item : Bundle.Annotations)
     {
-        if (JJAnimReviewNotes::IsPendingAI(Item))
+        if (JJAnimReviewNotes::Turn(Item) == EJJReviewTurn::User)
         {
             FJJReviewQuestion& Question = Out.AddDefaulted_GetRef();
             Question.Asset = Bundle.Asset;
@@ -511,7 +513,7 @@ bool JJAnimReviewService::EditAnnotationWithImage(const FString& Asset, const FS
 
 bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const FString& ExpectedContentId,
     FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images,
-    FString& Error, FString* SavedId)
+    FString& Error, FString* SavedId, const FJJReviewAnnotation* Expected)
 {
     if (!IsInGameThread())
     {
@@ -555,14 +557,29 @@ bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const F
         Error = TEXT("Animation content changed. Create a review bundle, then refresh the tab.");
         return false;
     }
+    const bool bReply = Operation == TEXT("reply");
     const bool bWriteContent = Operation == TEXT("add") || Operation == TEXT("update");
-    if (bWriteContent && (Pose.Samples.IsEmpty() || !JJAnimReviewNotes::ValidateRange(Annotation, Pose.Samples.Last().SourceFrame, Error)))
+    if (Expected)
     {
-        if (Error.IsEmpty())
+        const FJJReviewAnnotation* Existing = Bundle.Annotations.FindByPredicate([&](const FJJReviewAnnotation& Note)
         {
-            Error = TEXT("Annotation requires pose samples.");
+            return Note.AnnotationId == Annotation.AnnotationId;
+        });
+        if (!Existing || !JJAnimReviewEditing::SameEditTarget(*Existing, *Expected))
+        {
+            Error = TEXT("그 사이 원래 주석이 바뀌었습니다. 탭을 새로고침한 뒤 다시 저장하세요.");
+            return false;
         }
-        return false;
+    }
+    if (bWriteContent || (bReply && Annotation.Frame != INDEX_NONE))
+    {
+        const int32 End = Annotation.EndFrame == INDEX_NONE ? Annotation.Frame : Annotation.EndFrame;
+        if (Pose.Samples.IsEmpty() || Annotation.Frame < 0 || End < Annotation.Frame
+            || End > Pose.Samples.Last().SourceFrame)
+        {
+            Error = TEXT("Invalid annotation range: require 0 <= start <= end <= last sample frame.");
+            return false;
+        }
     }
     if (bWriteContent && !Annotation.Bone.IsNone() && !Pose.BoneNames.Contains(Annotation.Bone))
     {
@@ -577,38 +594,41 @@ bool JJAnimReviewService::EditAnnotationWithImages(const FString& Asset, const F
             return false;
         }
     }
-    const int32 EditedIndex = Bundle.Annotations.IndexOfByPredicate([&](const auto& Note)
+    const int32 EditedIndex = Bundle.Annotations.IndexOfByPredicate([&](const FJJReviewAnnotation& Note)
     {
         return Note.AnnotationId == Annotation.AnnotationId;
     });
-    if (!JJAnimReviewEditing::Apply(Bundle, Annotation, Operation, Error))
+
+    if (Operation == TEXT("add"))
     {
-        return false;
+        Annotation.AnnotationId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
     }
+
     TArray<FString> Imported;
     if (!Images.IsEmpty())
     {
-        const int32 ImageIndex = Operation == TEXT("add") ? Bundle.Annotations.Num() - 1 : EditedIndex;
-        if ((!bWriteContent && Operation != TEXT("reply")) || !Bundle.Annotations.IsValidIndex(ImageIndex))
+        if ((!bWriteContent && !bReply) || (Operation != TEXT("add") && EditedIndex == INDEX_NONE))
         {
             Error = TEXT("Invalid annotation image operation.");
             return false;
         }
         for (const FJJReviewNewImage& Image : Images)
         {
-            auto& Note = Bundle.Annotations[ImageIndex];
-            if (!Store.ImportImage(Note, Image, Error))
+            if (!Store.ImportImage(Annotation, Image, Error))
             {
                 Store.RemoveImportedImages(Imported);
                 return false;
             }
-            Imported.Add(Note.Images.Last());
-        }
-        if (Operation == TEXT("reply"))
-        {
-            Bundle.Annotations[ImageIndex].Status = TEXT("open");
+            Imported.Add(Annotation.Images.Last());
         }
     }
+
+    if (!JJAnimReviewEditing::Apply(Bundle, MoveTemp(Annotation), Operation, Error))
+    {
+        Store.RemoveImportedImages(Imported);
+        return false;
+    }
+
     Bundle.UpdatedUtc = FDateTime::UtcNow().ToIso8601();
     FJJReviewTargets Snapshot;
     FString SnapshotError;
@@ -691,6 +711,7 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     }
 
     TArray<FJJReviewAnnotation> RequestedNotes;
+    TMap<int32, FString> ReplyPrefixes;
     if (Request.Notes.IsSet() && Request.Notes.GetValue() != TEXT("none"))
     {
         const FString ProjectDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
@@ -701,7 +722,7 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
             Response.Error = TEXT("Cannot read Notes file: ") + Filename;
             return Response;
         }
-        if (!JJAnimReviewNotes::ParseAINotes(Json, RequestedNotes, Response.Error))
+        if (!JJAnimReviewNotes::ParseAINotes(Json, RequestedNotes, Response.Error, &ReplyPrefixes))
         {
             return Response;
         }
@@ -750,16 +771,17 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         Response.Error = TEXT("Cannot allocate a new take: the take number exceeds int32 capacity.");
         return Response;
     }
-    if (Request.Notes.IsSet())
+    if (Request.Notes.IsSet()
+        && !JJAnimReviewNotes::ApplyAINotes(Bundle, RequestedNotes, ReplyPrefixes, Takes, &Response.Error))
     {
-        JJAnimReviewNotes::ApplyAINotes(Bundle, RequestedNotes);
+        return Response;
     }
     for (const auto& Note : Bundle.Annotations)
     {
-        if (Note.Author.IsEmpty() && !Pose.Samples.IsEmpty()
+        if (JJAnimReviewNotes::Turn(Note) == EJJReviewTurn::AI && !Pose.Samples.IsEmpty()
             && JJAnimReviewNotes::EndFrame(Note) > Pose.Samples.Last().SourceFrame)
         {
-            Bundle.Warnings.Add(TEXT("Carried annotation range exceeds the shorter clip; adjust its range: ") + Note.AnnotationId);
+            Bundle.Warnings.Add(TEXT("Carried annotation range exceeds the shorter clip; adjust its range: ") + JJAnimReviewNotes::Number(Note, Bundle.Annotations));
         }
     }
     const FString& JointStandard = JJAnimReviewModel::ResolveJointStandard(Bundle.ProfileSettings, Clip);
@@ -817,7 +839,6 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     {
         Bundle.Warnings.Add(TEXT("Estimated profile: verify foot/penetration bone names, ground height and thresholds."));
     }
-    Bundle.PoseDifferences.Reset();
     const int32 PreviousIndex = Takes.Num() - (Takes.Num() > 0 && Takes.Last().Take == Bundle.Take ? 2 : 1);
     if (Takes.IsValidIndex(PreviousIndex))
     {
@@ -837,9 +858,8 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
             else
             {
                 FJJReviewComparison Comparison = JJAnimReviewComparison::Compare(Pose, PreviousPose,
-                    10, 0.1, 0.5, Bundle.ProfileSettings.IgnoredBones);
-                Bundle.PoseDifferences = MoveTemp(Comparison.Maxima);
-                Bundle.TakeDifferences = MoveTemp(Comparison.Ranges);
+                    Bundle.ProfileSettings.IgnoredBones);
+                Bundle.TakeDifferences = MoveTemp(Comparison.Differences);
                 Bundle.Warnings.Append(Comparison.Warnings);
                 if (JJAnimReviewServicePrivate::SameTopology(Pose, PreviousPose))
                 {
@@ -850,7 +870,7 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
                         Bundle.ProfileSettings.GroundHeightCm));
                     PreviousFindings = JJAnimReviewFindings::Group(PreviousChecks);
                     ComparedTake = &Previous;
-                    Bundle.Warnings.Add(TEXT("Compared with ") + Previous.Take + TEXT(" in component space; includes root motion. Maxima may occur at different frames."));
+                    Bundle.Warnings.Add(TEXT("Compared with ") + Previous.Take + TEXT(" in component translation and parent-space rotation. Maxima may occur at different frames."));
                 }
             }
         }

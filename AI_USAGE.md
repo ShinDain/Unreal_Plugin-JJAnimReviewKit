@@ -15,7 +15,26 @@ Get-ChildItem 'Saved/JJAnimReview' -Directory | ForEach-Object {
         $Review = Get-Content "$($Take.FullName)/review.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($Review.asset.StartsWith($Folder))
         {
-            $Review.annotations | Where-Object { $_.status -eq 'open' } | ForEach-Object { "$($Review.asset.Split('.')[-1]) $($_.frame)-$($_.endFrame)f [$($_.author)] $($_.text) => $($_.reply)" }
+            $Review.annotations | Where-Object { $_.status -eq 'open' } | ForEach-Object {
+                $Note = $_
+                $Messages = @($Note.replies | Where-Object { $_ })
+                # v5 이하 기록은 다시 저장되기 전까지 사용자의 답이 reply 칸(글)과 AI 질문의 images(이미지)에 있다.
+                if ($Review.schemaVersion -le 5 -and ($Note.reply -or ($Note.author -eq 'ai' -and $Note.images))) {
+                    $Messages = @([pscustomobject]@{ author = ''; text = $Note.reply; images = $Note.images; frame = -1; endFrame = -1 })
+                    $Note.images = @()
+                }
+                $Last = $Messages | Select-Object -Last 1
+                if (!$Last) { $Last = $Note }
+                $Range = $Messages | Where-Object { $_.frame -ge 0 } | Select-Object -Last 1
+                if (!$Range) { $Range = $Note }
+                $State = if ($Last.author -eq 'ai') { '답을 기다리는 중' } else { '사용자 지시' }
+                "$($Review.asset.Split('.')[-1]) #$($Note.annotationId) $($Range.frame)-$($Range.endFrame)f [$State]"
+                foreach ($Message in @($Note) + $Messages) {
+                    $Speaker = if ($Message.author -eq 'ai') { 'AI' } else { '사용자' }
+                    "$Speaker $($Message.text)"
+                    $Message.images
+                }
+            }
         }
     }
 }
@@ -29,9 +48,9 @@ Get-ChildItem 'Saved/JJAnimReview' -Directory | ForEach-Object {
    ```
 
    대괄호는 선택 인자 표기다. `-Output`은 `Saved/JJAnimReview/` 아래 하위 폴더만 허용한다. 종료 코드: **0** = 실행 완료·실패 없음, **1** = 실행 완료·검사 실패 있음, **2** = 실행 오류(경로·프로필·저장소 문제). 파일을 열기 전에 종료 코드로 결과를 안다.
-3. `review.md`를 먼저 읽는다. 설정·원본·Loop, 대상, 클립 전체 방향, 끈 검사 이유, 결과 합계, 고칠 것, 이번 지적·이전 지적(미해결), 사용자 확인 대기·사용자가 확인함, 원본에도 있음·사라짐, 경고·이미지, 테이크 차이 순서로 읽는다. `방향:`은 클립 전체에 적용되는 사용자의 지시이므로 구간 주석보다 먼저 읽고 `방향 이미지:`도 참고한다. 사용자 주석·사용자 답변과 아직 남은 실패를 우선 반영한다.
+3. `review.md`를 먼저 읽는다. 설정·원본·Loop, 대상, 클립 전체 방향, 끈 검사 이유, 결과 합계, 사용자 지시, 고칠 것, 답을 기다리는 중·승인됨·끝난 지시, 원본에도 있음·사라짐, 경고·이미지, 테이크 차이 순서로 읽는다. `방향:`은 클립 전체에 적용되는 사용자의 지시이므로 구간 주석보다 먼저 읽고 `방향 이미지:`도 참고한다. `사용자 지시 (고칠 것)`의 열린 대화와 아직 남은 실패를 우선 반영한다. `답을 기다리는 중`은 사용자가 볼 차례다. `승인됨`은 사용자가 AI 답을 받아들였고, `끝난 지시`는 사용자 말에서 대화가 끝났다. 두 절의 항목은 다시 반영하지 않는다.
 4. 수치·주석 전체가 필요할 때만 `review.json`, 포즈 원본이 필요할 때만 `pose.json`(크다, 수 MB)을 읽는다.
-5. 승인된 작성 도구로 수정하고 같은 명령으로 다시 검사한다. 실패가 없고 사용자 주석과 답변을 모두 반영했으며 사용자 확인 대기만 남았다면 작업을 멈춘다. `Omitted`의 current·previous·other가 0이 아니면 요약에서 빠진 답변이나 확인 요청이 있을 수 있으므로, 멈추기 전에 `review.json`의 annotations를 확인한다. 어느 클립에 확인 요청이 몇 개 있는지 사용자에게 알린다. 해결 상태와 답변은 사용자가 관리한다.
+5. 승인된 작성 도구로 수정하고 같은 명령으로 다시 검사한다. 실패가 없고 사용자 지시를 모두 반영했으며 사용자가 볼 답만 남았다면 작업을 멈춘다. `Omitted`의 `notes`가 0이 아니면 멈추기 전에 `review.json`의 annotations를 확인한다. 어느 클립에 확인 요청이 몇 개 있는지 사용자에게 알린다. 해결 상태와 답변은 사용자가 관리한다.
 
 6. 몽타주를 만들거나 구간을 바꿨다면 마지막에 몽타주 경계 검사를 한 번 실행한다.
 
@@ -68,9 +87,9 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 }
 ```
 
-- 파일은 지금 사용자에게 물어볼 것의 **전체 목록**이다. 1~10개 항목, 앞뒤 공백을 뺀 1~300자 텍스트(여러 줄 가능)가 필요하다. `endFrame`을 생략하면 단일 프레임, `bones`를 생략하면 특정 본 없는 주석이다. 구간·본 목록(순서 무관)·문장이 같으면 현재 목록의 기존 AI 주석을 유지한다. 목록에서 빠진 대기 주석만 제거한다. `-Notes=none`은 대기 주석을 모두 제거하고, 인자를 생략하면 주석 목록을 유지한다. 파일은 읽기만 한다. 잘못된 항목은 저장 전 실행 오류(2)가 된다. 검사 실패(1)가 있어도 유효한 확인 요청은 저장된다.
-- 탭에서 사용자가 답변을 저장하면 `review.md`의 이번 지적 또는 이전 지적에 "사용자 답변"으로 나온다. 사용자 주석과 같은 지시로 반영한다. "사용자 확인 대기"는 답을 기다리는 상태다. "사용자가 확인함"은 승인이므로 그 부분을 바꾸거나 다시 묻지 않는다. 확인된 요청은 새 테이크에 넘어오지 않으므로 새로 묻기 전에 이전 테이크의 `review.json`에서 `author: "ai"`인 주석을 확인한다.
-- AI는 자기 주석을 해결 처리하거나 reply를 쓰지 않는다.
+- 반영한 지시마다 한 번만 같은 대화에 답한다. `{"reply":"#A1B2C3","text":"오른발부터 나가도록 바꿨습니다. 순서를 봐 주세요."}`를 notes 배열에 넣는다. 번호는 표시된 앞부분 6글자 이상을 쓰며 #와 대소문자는 선택이다. 답변의 frame·endFrame을 생략하면 대화의 현재 구간을 유지한다. 답변에 bones는 쓰지 않는다.
+- 새 질문은 최대 10개, 기존 지시의 답은 최대 50개다. 모든 항목에 앞뒤 공백을 뺀 1~300자 텍스트가 필요하다. 새 질문은 frame이 필수이고, endFrame을 생략하면 단일 프레임이다. bones를 생략하면 특정 본이 없는 질문이다. 구간·본·글이 같은 기존 질문은 유지한다. 끝난 대화에 단 답은 경고와 함께 건너뛰고, 번호가 없거나 여러 대화가 걸리거나 한 대화에 두 번 답하면 종료 코드 2다.
+- 사용자의 말이 있는 대화는 `-Notes=none`에서도 유지된다. 목록에서 빠진 대화 중 사용자의 말이 없고 사용자가 볼 차례인 질문만 빠진다. AI는 대화를 해결 처리하지 않는다. 검사 실패(1)가 있어도 유효한 말은 저장된다.
 
 - 에셋 폴더의 `draft.json`은 사용자가 아직 저장하지 않은 글이다. 사용자가 주석을 남겼다고 했는데 `review.md`에 없다면 그때만 확인하고, 쓰던 글이 있으면 사용자에게 저장을 요청한다. AI는 이 파일을 작업 지시로 사용하거나 수정하지 않는다.
 
@@ -78,7 +97,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 
 리뷰 도구를 쓰다가 불편, 잘못된 지적, 빠진 기능, 오류를 겪으면 [Docs/FEEDBACK.ko.md](Docs/FEEDBACK.ko.md)를 읽고 그 문서의 방법대로 적는다. 적은 항목은 작업 보고에서도 알린다. 플러그인 코드는 고치지 않는다.
 
-## 검사 14종 (기본 임계값, 프로필로 변경)
+## 검사 13종 (기본 임계값, 프로필로 변경)
 
 | id | 내용 | 기본 |
 |---|---|---|
@@ -92,7 +111,6 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 | `arm_still` | 0.4초 동안 몸은 크게 돌고 가슴 기준 팔 방향은 거의 고정됨 | 몸 120 deg 초과, 팔 5 deg 이하 (warning) |
 | `root_discontinuity` | 앞뒤 구간의 움직임을 고려한 루트 모션 위치 튐 초과분 | 10 cm |
 | `loop_mismatch` | 루프 에셋의 처음·끝 포즈 차이 | 2 cm |
-| `socket_drift` | 프로필에 지정한 소켓·본 쌍의 거리 변화 | 2 cm |
 | `limb_direction` | 팔꿈치·무릎의 로컬 굽힘 법선이 관절 축에서 벗어난 각도 | 60 deg (failed) |
 | `limb_flip` | 팔은 가슴, 다리는 골반 기준으로 본 팔꿈치·무릎 극 방향의 순간 뒤집힘(1/30초 기준) | 40 deg (failed) |
 | `body_overlap` | 지정한 팔다리와 몸 도형의 겹침에서 기준 자세 겹침을 뺀 깊이 | 3 cm (warning, UEFN 마네킹 failed) |
@@ -196,7 +214,7 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 }
 ```
 
-설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급·관절 기준은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·pop_distance·loop_mismatch·joint_limits의 자식 본·joint_range와 body_speed의 결과 본·limb_direction과 limb_flip의 가운데 본·body_overlap의 양쪽 본·테이크 차이에서 일치하는 본을 제외한다. 직접 지정한 발·관통·소켓 쌍은 검사한다. `-Skip="pop:이유"`는 회전 검사만 끄며 위치 검사는 `pop_distance`로 따로 지정한다.
+설정과 검사 필드는 생략하면 기본값을 쓴다. 예를 들어 joint_limits의 threshold는 5로 유지된다. 잘못된 필드·검사·타입·스켈레톤·등급·관절 기준은 실행 오류(2)다. IgnoredBones는 대소문자 없는 와일드카드이며 pop·pop_distance·loop_mismatch·joint_limits의 자식 본·joint_range와 body_speed의 결과 본·limb_direction과 limb_flip의 가운데 본·body_overlap의 양쪽 본·테이크 차이에서 일치하는 본을 제외한다. 직접 지정한 발·관통 본은 검사한다. `-Skip="pop:이유"`는 회전 검사만 끄며 위치 검사는 `pop_distance`로 따로 지정한다.
 
 ## 실패 판정과 알려진 한계
 
@@ -211,12 +229,11 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 ## 테이크와 주석 규칙
 
 - 테이크 = 애니메이션 내용 버전(`pose_md5_v2` 포즈 해시). 내용이 같으면 최신 테이크를 갱신하고, 바뀌면 새 테이크(`take_2` …)를 만든다. 수정 없이 반복 검사해도 테이크가 늘지 않는다.
-- 사용자 주석은 시작~끝 프레임·본/그룹/여러 본·방향(월드 축 ±X/±Y/±Z, little/much)·텍스트, 포즈 지시(본별 로컬 회전·이동 차이)를 가진다. 새 테이크가 생기면 열린 주석이 `[take_번호에서 작성]` 표시로 넘어온다. 마지막 프레임이 다르면 `[take_3에서 작성, 그때 0–90f, 지금 0–72f]`처럼 표시된다. 길이가 달라진 구간은 수정 의도와 현재 동작을 기준으로 다시 해석하며 프레임을 일괄 환산하지 않는다. `review.md`의 "이전 지적(미해결)"은 아직 사용자가 해결 표시하지 않은 것이다. 해결 표시는 사용자만 한다(에디터 주석 탭).
+- 범위와 본·그룹을 가진 첫 말 뒤에 답을 시간순으로 저장한다. 현재 구간은 구간을 지정한 마지막 말에서 가져온다. 열린 대화는 같은 번호로 다음 테이크에 넘어간다. 클립 길이가 달라진 구간은 지시 의도와 현재 동작으로 다시 해석한다. 해결 표시는 사용자가 주석 탭에서 한다.
 - 클립 전체 방향은 에셋 폴더의 `brief.json` v1과 `notes/brief/` 이미지에 저장된다. 사용자가 주석 탭에서 작성하며 AI는 요청받은 경우에만 이 파일을 수정한다.
 - 보존 기본 10개. 최신 테이크와, 최신 테이크에 열린 주석의 작성 테이크는 지우지 않는다.
-- 이전 테이크가 있으면 `review.md`에 차이가 큰 구간 3개를 표시한다. `review.json`의 `takeDifferences`와 `poseDifferences`에 상세 비교가 남는다(0.1cm / 0.5deg 미만 무시). 이전 테이크가 v1 해시면 비교를 건너뛴다.
-- U-R1R4-4=A: 테이크 비교는 정보용 warning이며 `CheckStatus`와 종료 코드에 반영하지 않는다. 비교 구간은 본당 3개·전체 50개까지 기록하고 초과 구간 수를 경고로 요약한다. 이전 포즈를 읽지 못하면 `Comparison skipped: <이유>`를 남기고 새 리뷰를 저장한다. 이전 테이크는 비교 때문에 수정하지 않는다. 고스트 선택 목록에서는 v1을 제외한다.
-- 해결된 사용자 주석을 수정해도 해결 상태는 유지한다. AI 확인 요청에 사용자가 답변 글을 바꾸거나 새 이미지를 붙이면 다시 열린다. 포즈 지시는 부모 공간의 `parent-space delta`이며 루트는 컴포넌트 공간을 쓴다.
+- 테이크 차이는 차이가 큰 부위부터 요약에 다섯 줄, JSON의 `takeDifferences`에 전체를 기록한다. 위치는 컴포넌트 공간 cm, 회전은 부모 본 기준 도다. 1cm 또는 3도를 넘긴 첫 프레임과 마지막 프레임을 표시한다. 같은 절대 시각을 비교하므로 길이가 달라진 부분은 시간 이동도 수치에 포함한다. 비교는 검사 등급과 종료 코드에 영향을 주지 않는다. v1 해시의 이전 포즈는 비교할 수 없다.
+- 포즈 결과의 손·발 이동과 팔꿈치·무릎 굽힘에서 사용자의 의도를 읽는다. 포즈 지시의 `moveCm`과 `rotationAxis`·`rotationDegrees`는 부모 공간 값이며 루트는 컴포넌트 공간이다. 회전은 `새 회전 = 차이 * 원래 회전` 순서다. 관측된 자세의 의도를 참고해 적용한다.
 - `.transaction` 파일이 있는 테이크는 읽지 않는다. 같은 명령을 다시 실행하면 저장소가 복구한다. 손상 오류가 반복되면 오류가 가리키는 테이크 폴더를 원본 보존한 채 에셋 폴더 밖으로 옮기고 다시 실행한다.
 
 ## 토큰 절약 규칙
@@ -226,8 +243,8 @@ UnrealEditor-Cmd.exe "<Project>.uproject" -run=JJAnimReview -Asset=/Game/Anims/E
 - 필요하면 `-Skip="box_contact:접촉 제외;box_inside:침투 제외"`로 끈다. 육면체 자체의 애니메이션은 지원하지 않으며 본 구 검사로 살·갑옷의 겹침을 놓칠 수 있다. 탭을 닫은 뒤 Undo는 파일에 반영되지 않는다. 애니메이션을 고친 후 새로고침하기 전에는 바닥 육면체 위치가 어긋날 수 있다.
 - `partner_distance`는 `Bone`(내 본)과 메시지에 적힌 상대 본 사이 거리가 구간 내 `MaxCm`를 초과한 실패다. 연속 프레임은 최댓값으로 묶인다. `-Skip="partner_distance:거리 제외"`로 끌 수 있다. `attach_me`가 있으면 `foot_sliding`·`penetration`이 자동으로 제외되고 review.md의 끈 검사에 이유가 나타난다.
 - 상대와의 몸 겹침 검사는 없다. 선택한 본 사이의 거리만 확인한다. 게임 부착 설정, 몽타주 구간·속도·블렌드는 반영하지 않는다. 상대 클립을 수정하면 탭을 새로고침한다. 게임 부착 순간의 고정 방향은 회전 값으로 맞춘다. 부착되는 쪽의 루트 고정은 게임에서 그 루트 모션이 버려진다는 미검증 가정에 따른다(A47).
-- review.json은 schema v5, pose.json은 v2다. v2~v4 리뷰는 읽을 때 메모리에서 보완하고 실제 다시 저장하는 테이크만 v5가 된다. 기본 경로는 `Saved/JJAnimReview/<에셋 이름>_<소문자 경로 MD5 앞6>/take_1/`이고 숫자로 최신을 고른다. 이름 대소문자는 유지하며 영숫자 외 문자는 `_`다. 예전 긴 폴더·0 채움 take를 읽거나 정리하지 않는다.
-- `4–12f [왼팔] +Z little ...`은 4~12프레임 구간이다. `8f`는 단일이다. 그룹 범례는 검사 결과 뒤에 한 번 나오며 본 목록은 주석 작성 당시의 사본이다. 같은 그룹 이름의 서로 다른 사본이 있으면 범례는 합집합이며 개별 사본은 review.json의 `annotations[].bones`로 확인한다. 그룹 파일을 고쳐 과거 주석을 재해석하지 않는다.
+- review.json은 schema v6, pose.json은 v2다. v2~v5 리뷰는 읽을 때 메모리에서 보완하고 실제 다시 저장하는 테이크만 v6이 된다. 기본 경로는 `Saved/JJAnimReview/<에셋 이름>_<소문자 경로 MD5 앞6>/take_1/`이고 숫자로 최신을 고른다. 이름 대소문자는 유지하며 영숫자 외 문자는 `_`다. 예전 긴 폴더·0 채움 take를 읽거나 정리하지 않는다.
+- `#A1B2C3 4–12f [왼팔]`은 4~12프레임 구간이다. `8f`는 단일이다. 그룹 범례는 검사 결과 뒤에 한 번 나오며 본 목록은 주석 작성 당시의 사본이다. 같은 그룹 이름의 서로 다른 사본이 있으면 범례는 합집합이며 개별 사본은 review.json의 `annotations[].bones`로 확인한다. 그룹 파일을 고쳐 과거 주석을 재해석하지 않는다.
 - 시트의 선은 미리보기 메시 LOD0의 스킨 가중치 본만 가장 가까운 가중치 조상과 연결한다(메시 정보가 없으면 모든 본). 포즈 원본·검사·차이 수치는 전체 본을 유지한다. 색은 파랑=왼쪽, 빨강=오른쪽, 초록=가운데, 노랑=그 프레임의 주석 대상이다. `front-relative yaw 0`이 정면이며 마지막 행은 elevated다. 그룹 메시 칠하기는 사용자 화면 전용으로 시트에 포함되지 않는다.
 - 첨부 이미지는 `annotations[].images`의 에셋 폴더 기준 `notes/<id>/<file>` 상대 경로다. review.md에는 경로만 나오며, 설명만으로 부족할 때만 연다. 이월은 같은 파일을 참조하므로 take 밖의 notes를 옮기거나 임의로 정리하지 않는다. 사용자 그룹을 공유할 때 플러그인의 BoneGroups 파일도 함께 보존한다.
 - 편집 뒤 재생성 전 주석 저장은 거부된다. 포즈·Notify 시작 시각은 take 식별에 포함되고, 커브·Notify 이름 자체는 포함하지 않는다. 일반 순서는 리뷰 묶음 생성 → 탭 새로고침 → 주석이다.

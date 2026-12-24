@@ -186,7 +186,7 @@ bool FJJAnimReviewR17QuestionsTest::RunTest(const FString& Parameters)
     const FString B = R17Asset(TEXT("R17B"));
 
     FJJReviewAnnotation Answered = R17Note(TEXT("answered"), 1);
-    Answered.Reply = TEXT("yes");
+    Answered.Replies.AddDefaulted_GetRef().Text = TEXT("yes");
     FJJReviewAnnotation Confirmed = R17Note(TEXT("confirmed"), 2);
     Confirmed.Status = TEXT("resolved");
     R17Write(Root, Key(B), B, 9, { R17Note(TEXT("b_old"), 1) });

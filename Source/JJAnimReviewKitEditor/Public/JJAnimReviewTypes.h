@@ -140,10 +140,82 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewPoseDifference
     int32 Frame = 0;
 
     UPROPERTY()
-    double TranslationCm = 0.0;
+    FJJReviewVector MoveCm;
+
+    UPROPERTY()
+    FJJReviewVector RotationAxis;
 
     UPROPERTY()
     double RotationDegrees = 0.0;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewPoseResult
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FName Bone;
+
+    UPROPERTY()
+    FJJReviewVector MoveCm;
+
+    UPROPERTY()
+    double BendBefore = -1;
+
+    UPROPERTY()
+    double BendAfter = -1;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewTakeDifference
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Part;
+
+    UPROPERTY()
+    int32 StartFrame = 0;
+
+    UPROPERTY()
+    int32 EndFrame = 0;
+
+    UPROPERTY()
+    FName Bone;
+
+    UPROPERTY()
+    int32 Frame = 0;
+
+    UPROPERTY()
+    double MoveCm = 0.0;
+
+    UPROPERTY()
+    double RotationDegrees = 0.0;
+};
+
+USTRUCT()
+struct JJANIMREVIEWKITEDITOR_API FJJReviewReply
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Author;
+
+    UPROPERTY()
+    FString Take;
+
+    UPROPERTY()
+    int32 Frame = -1;
+
+    UPROPERTY()
+    int32 EndFrame = -1;
+
+    UPROPERTY()
+    FString Text;
+
+    UPROPERTY()
+    TArray<FString> Images;
 };
 
 USTRUCT()
@@ -165,9 +237,6 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnnotation
     FString Status = TEXT("open");
 
     UPROPERTY()
-    bool bFromPreviousVersion = false;
-
-    UPROPERTY()
     int32 Frame = 0;
 
     UPROPERTY()
@@ -176,7 +245,6 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnnotation
     UPROPERTY()
     FString Text;
 
-    // INDEX_NONE preserves single-frame semantics for existing C++ callers.
     UPROPERTY()
     int32 EndFrame = INDEX_NONE;
 
@@ -190,13 +258,6 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnnotation
     UPROPERTY()
     TArray<FString> Images;
 
-    // Empty or +X/-X/+Y/-Y/+Z/-Z in world axes; amount little/much.
-    UPROPERTY()
-    FString Direction;
-
-    UPROPERTY()
-    FString Amount;
-
     UPROPERTY()
     TArray<FJJReviewPoseDifference> PoseInstructions;
 
@@ -204,7 +265,10 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewAnnotation
     FString Author;
 
     UPROPERTY()
-    FString Reply;
+    TArray<FJJReviewReply> Replies;
+
+    UPROPERTY()
+    TArray<FJJReviewPoseResult> PoseResults;
 };
 
 USTRUCT()
@@ -354,7 +418,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBundle
     GENERATED_BODY()
 
     UPROPERTY()
-    int32 SchemaVersion = 5;
+    int32 SchemaVersion = 6;
 
     UPROPERTY()
     FString Asset;
@@ -399,13 +463,10 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBundle
     TArray<FJJReviewFinding> Findings;
 
     UPROPERTY()
-    TArray<FJJReviewCheckResult> TakeDifferences;
+    TArray<FJJReviewTakeDifference> TakeDifferences;
 
     UPROPERTY()
     TArray<FJJReviewAnnotation> Annotations;
-
-    UPROPERTY()
-    TArray<FJJReviewPoseDifference> PoseDifferences;
 
     UPROPERTY()
     TArray<FString> Images;

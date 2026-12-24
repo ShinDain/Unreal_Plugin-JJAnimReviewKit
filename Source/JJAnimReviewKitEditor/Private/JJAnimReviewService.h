@@ -59,7 +59,7 @@ namespace JJAnimReviewService
         FJJReviewAnnotation Annotation, const FString& Operation, FString& Error, FString* SavedId = nullptr);
     bool EditAnnotationWithImages(const FString& Asset, const FString& ExpectedContentId,
         FJJReviewAnnotation Annotation, const FString& Operation, const TArray<FJJReviewNewImage>& Images,
-        FString& Error, FString* SavedId = nullptr);
+        FString& Error, FString* SavedId = nullptr, const FJJReviewAnnotation* Expected = nullptr);
     bool EditAnnotationWithImage(const FString& Asset, const FString& ExpectedContentId,
         FJJReviewAnnotation Annotation, const FString& Operation, const FString& SourceImage, FString& Error);
 }

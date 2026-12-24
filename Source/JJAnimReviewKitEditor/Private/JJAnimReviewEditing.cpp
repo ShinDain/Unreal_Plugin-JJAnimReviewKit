@@ -1,5 +1,6 @@
 #include "JJAnimReviewEditing.h"
 
+#include "JJAnimReviewChecks.h"
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewNotes.h"
 
@@ -30,6 +31,30 @@ namespace JJAnimReviewEditingPrivate
     }
 }
 
+EJJReviewEditTarget JJAnimReviewEditing::EditTarget(const FJJReviewAnnotation& Note)
+{
+    if (JJAnimReviewNotes::LastIsAI(Note))
+    {
+        return EJJReviewEditTarget::Append;
+    }
+    return Note.Replies.IsEmpty() ? EJJReviewEditTarget::First : EJJReviewEditTarget::Last;
+}
+
+FJJReviewReply JJAnimReviewEditing::EditableMessage(const FJJReviewAnnotation& Note)
+{
+    return EditTarget(Note) == EJJReviewEditTarget::Append ? FJJReviewReply() : JJAnimReviewNotes::LastMessage(Note);
+}
+
+bool JJAnimReviewEditing::SameEditTarget(const FJJReviewAnnotation& A, const FJJReviewAnnotation& B)
+{
+    const FJJReviewReply LastA = JJAnimReviewNotes::LastMessage(A);
+    const FJJReviewReply LastB = JJAnimReviewNotes::LastMessage(B);
+    return A.AnnotationId == B.AnnotationId && A.Replies.Num() == B.Replies.Num()
+        && EditTarget(A) == EditTarget(B) && LastA.Take == LastB.Take
+        && LastA.Frame == LastB.Frame && LastA.EndFrame == LastB.EndFrame
+        && LastA.Text.Equals(LastB.Text, ESearchCase::CaseSensitive) && LastA.Images == LastB.Images;
+}
+
 bool JJAnimReviewEditing::Apply(FJJReviewBundle& Bundle, FJJReviewAnnotation Annotation,
     const FString& Operation, FString& Error)
 {
@@ -50,6 +75,7 @@ bool JJAnimReviewEditing::Apply(FJJReviewBundle& Bundle, FJJReviewAnnotation Ann
         Error = TEXT("Annotation no longer exists; refresh the tab");
         return false;
     }
+
     if (Operation == TEXT("delete"))
     {
         Bundle.Annotations.RemoveAt(Index);
@@ -60,84 +86,118 @@ bool JJAnimReviewEditing::Apply(FJJReviewBundle& Bundle, FJJReviewAnnotation Ann
         Bundle.Annotations[Index].Status = Operation == TEXT("resolve") ? TEXT("resolved") : TEXT("open");
         return true;
     }
+
+    FJJReviewBundle Candidate = Bundle;
     if (Operation == TEXT("reply"))
     {
-        auto& Existing = Bundle.Annotations[Index];
-        if (Existing.Author != TEXT("ai"))
+        FJJReviewAnnotation& Existing = Candidate.Annotations[Index];
+        const EJJReviewEditTarget Target = EditTarget(Existing);
+        if (Target == EJJReviewEditTarget::First)
         {
-            Error = TEXT("Only AI annotations accept replies.");
+            Error = TEXT("Use update to edit a user's first message.");
             return false;
         }
-        if (Annotation.Reply.TrimStartAndEnd().IsEmpty())
-        {
-            Annotation.Reply.Reset();
-        }
 
-        const bool bNewReply = !Existing.Reply.Equals(Annotation.Reply, ESearchCase::CaseSensitive);
-        const bool bNewImage = Annotation.Images.ContainsByPredicate([&](const FString& Image)
+        if (Annotation.Text.TrimStartAndEnd().IsEmpty() && Annotation.Images.IsEmpty())
         {
-            return !Existing.Images.Contains(Image);
-        });
-        Existing.Reply = MoveTemp(Annotation.Reply);
-        Existing.Images = MoveTemp(Annotation.Images);
-        if (bNewReply || bNewImage)
-        {
-            Existing.Status = TEXT("open");
+            if (Target == EJJReviewEditTarget::Append)
+            {
+                Error = TEXT("An annotation reply requires text or an image.");
+                return false;
+            }
+            Existing.Replies.Pop();
         }
-        return JJAnimReviewModel::ValidateBundle(Bundle, Error);
+        else
+        {
+            if (Annotation.Text.TrimStartAndEnd().IsEmpty())
+            {
+                Annotation.Text.Reset();
+            }
+            FJJReviewReply Reply;
+            Reply.Take = Bundle.Take;
+            Reply.Frame = Annotation.Frame;
+            Reply.EndFrame = Annotation.Frame >= 0 && Annotation.EndFrame == INDEX_NONE
+                ? Annotation.Frame : Annotation.EndFrame;
+            Reply.Text = MoveTemp(Annotation.Text);
+            Reply.Images = MoveTemp(Annotation.Images);
+
+            if (Target == EJJReviewEditTarget::Append)
+            {
+                Existing.Replies.Add(MoveTemp(Reply));
+                Existing.Status = TEXT("open");
+            }
+            else
+            {
+                FJJReviewReply& Last = Existing.Replies.Last();
+                if (Reply.Frame == INDEX_NONE && Reply.EndFrame == INDEX_NONE)
+                {
+                    Reply.Frame = Last.Frame;
+                    Reply.EndFrame = Last.EndFrame;
+                }
+                const bool bNewImage = Reply.Images.ContainsByPredicate([&](const FString& Image)
+                {
+                    return !Last.Images.Contains(Image);
+                });
+                if (!Last.Text.Equals(Reply.Text, ESearchCase::CaseSensitive) || bNewImage)
+                {
+                    Existing.Status = TEXT("open");
+                }
+                Last = MoveTemp(Reply);
+            }
+        }
     }
-    if (Operation == TEXT("update") && Bundle.Annotations[Index].Author == TEXT("ai"))
+    else if (Operation == TEXT("add") || Operation == TEXT("update"))
     {
-        Error = TEXT("AI annotations can only be replied to, resolved, reopened or deleted.");
-        return false;
+        if (Annotation.Frame >= 0 && Annotation.EndFrame == INDEX_NONE)
+        {
+            Annotation.EndFrame = Annotation.Frame;
+        }
+        if (Operation == TEXT("add"))
+        {
+            if (Annotation.AnnotationId.IsEmpty())
+            {
+                Annotation.AnnotationId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+            }
+            Annotation.AuthoredTake = Bundle.Take;
+            Annotation.AuthoredContentId = Bundle.ContentId;
+            Annotation.Status = TEXT("open");
+            Candidate.Annotations.Add(MoveTemp(Annotation));
+        }
+        else
+        {
+            FJJReviewAnnotation& Existing = Candidate.Annotations[Index];
+            if (EditTarget(Existing) != EJJReviewEditTarget::First)
+            {
+                Error = TEXT("Only the first message of a user annotation without replies can be updated.");
+                return false;
+            }
+            Annotation.AuthoredTake = Bundle.Take;
+            Annotation.AuthoredContentId = Bundle.ContentId;
+            Annotation.Status = Existing.Status;
+            Annotation.Author = Existing.Author;
+            Annotation.Replies.Reset();
+            Existing = MoveTemp(Annotation);
+        }
     }
-    if (Operation != TEXT("add") && Operation != TEXT("update"))
+    else
     {
         Error = TEXT("Unsupported annotation operation");
         return false;
     }
-    const TArray<FString> Directions =
+
+    if (!JJAnimReviewModel::ValidateBundle(Candidate, Error))
     {
-        TEXT(""), TEXT("+X"), TEXT("-X"), TEXT("+Y"), TEXT("-Y"), TEXT("+Z"), TEXT("-Z")
-    };
-    if (!JJAnimReviewNotes::ValidateRange(Annotation, MAX_int32, Error) || !Directions.Contains(Annotation.Direction)
-        || (!Annotation.Amount.IsEmpty() && Annotation.Amount != TEXT("little") && Annotation.Amount != TEXT("much")))
-    {
-        Error = TEXT("Invalid frame or direction/amount");
         return false;
     }
-    if (Operation == TEXT("add") || Bundle.Annotations[Index].AuthoredContentId != Bundle.ContentId)
-    {
-        Annotation.AnnotationId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        Annotation.AuthoredTake = Bundle.Take;
-        Annotation.AuthoredContentId = Bundle.ContentId;
-        Annotation.bFromPreviousVersion = false;
-        Annotation.Status = Operation == TEXT("add") ? TEXT("open") : Bundle.Annotations[Index].Status;
-    }
-    else
-    {
-        Annotation.AuthoredTake = Bundle.Annotations[Index].AuthoredTake;
-        Annotation.AuthoredContentId = Bundle.Annotations[Index].AuthoredContentId;
-        Annotation.bFromPreviousVersion = Bundle.Annotations[Index].bFromPreviousVersion;
-        Annotation.Status = Bundle.Annotations[Index].Status;
-    }
-    if (Operation == TEXT("add"))
-    {
-        Bundle.Annotations.Add(Annotation);
-    }
-    else
-    {
-        Bundle.Annotations[Index] = Annotation;
-    }
-    return JJAnimReviewModel::ValidateBundle(Bundle, Error);
+    Bundle.Annotations = MoveTemp(Candidate.Annotations);
+    return true;
 }
 
 TArray<FJJReviewPoseDifference> JJAnimReviewEditing::PoseInstructions(const FJJReviewPoseData& Original,
-    const FJJReviewPoseSample& Preview, FString& SignedInstructions,
+    const FJJReviewPoseSample& Preview,
     double TranslationThreshold, double RotationThreshold, const TSet<FName>* ModifiedBones)
 {
     TArray<FJJReviewPoseDifference> Differences;
-    SignedInstructions.Reset();
     if (Original.Samples.Num() != 1 || Original.BoneNames.Num() != Preview.ComponentTransforms.Num()
         || Original.ParentIndices.Num() != Original.BoneNames.Num()
         || Original.Samples[0].ComponentTransforms.Num() != Original.BoneNames.Num())
@@ -165,7 +225,9 @@ TArray<FJJReviewPoseDifference> JJAnimReviewEditing::PoseInstructions(const FJJR
         FJJReviewPoseDifference Difference;
         Difference.Bone = Original.BoneNames[B];
         Difference.Frame = Preview.SourceFrame;
-        Difference.TranslationCm = Translation.Size();
+        const FVector Axis = Degrees > UE_SMALL_NUMBER ? Delta.GetRotationAxis() : FVector::ZeroVector;
+        Difference.MoveCm = { Translation.X, Translation.Y, Translation.Z };
+        Difference.RotationAxis = { Axis.X, Axis.Y, Axis.Z };
         Difference.RotationDegrees = Degrees;
         Differences.Add(Difference);
     }
@@ -174,20 +236,52 @@ TArray<FJJReviewPoseDifference> JJAnimReviewEditing::PoseInstructions(const FJJR
     {
         Differences = JJAnimReviewNotes::FilterPoseInstructions(Differences, *ModifiedBones);
     }
-    // Format only the retained bones, so text and structured instructions have identical targets.
-    for (const FJJReviewPoseDifference& Difference : Differences)
-    {
-        const int32 B = Original.BoneNames.IndexOfByKey(Difference.Bone);
-        FVector Translation;
-        FQuat Delta;
-        if (!JJAnimReviewEditingPrivate::RelativeDelta(Original, Preview, B, Translation, Delta))
-        {
-            continue;
-        }
-        const FVector Axis = Delta.GetRotationAxis();
-        SignedInstructions += FString::Printf(TEXT("\n%s parent-space delta: move(%+.3f,%+.3f,%+.3f)cm; rotate axis(%+.4f,%+.4f,%+.4f) %.3fdeg;"),
-            *Difference.Bone.ToString(), Translation.X, Translation.Y, Translation.Z,
-            Axis.X, Axis.Y, Axis.Z, Difference.RotationDegrees);
-    }
     return Differences;
+}
+
+TArray<FJJReviewPoseResult> JJAnimReviewEditing::PoseResults(const FJJReviewPoseData& Original,
+    const FJJReviewPoseSample& Preview)
+{
+    TArray<FJJReviewPoseResult> Results;
+    if (Original.Samples.Num() != 1 || Original.BoneNames.Num() != Preview.ComponentTransforms.Num()
+        || Original.Samples[0].ComponentTransforms.Num() != Original.BoneNames.Num())
+    {
+        return Results;
+    }
+
+    const auto& Before = Original.Samples[0].ComponentTransforms;
+    const auto& After = Preview.ComponentTransforms;
+    auto Location = [](const FJJReviewTransform& Transform)
+    {
+        return FVector(Transform.TranslationCm.X, Transform.TranslationCm.Y, Transform.TranslationCm.Z);
+    };
+    for (const auto& Chain : JJAnimReviewChecks::LimbBones)
+    {
+        const int32 Upper = Original.BoneNames.IndexOfByKey(FName(Chain[0]));
+        const int32 Middle = Original.BoneNames.IndexOfByKey(FName(Chain[1]));
+        const int32 End = Original.BoneNames.IndexOfByKey(FName(Chain[2]));
+        for (int32 Bone : { Middle, End })
+        {
+            if (Bone == INDEX_NONE)
+            {
+                continue;
+            }
+            const FVector Move = Location(After[Bone]) - Location(Before[Bone]);
+            FJJReviewPoseResult Result;
+            Result.Bone = Original.BoneNames[Bone];
+            Result.MoveCm = { Move.X, Move.Y, Move.Z };
+            if (Bone == Middle && Upper != INDEX_NONE && End != INDEX_NONE)
+            {
+                Result.BendBefore = JJAnimReviewChecks::BendDegrees(
+                    Location(Before[Middle]) - Location(Before[Upper]), Location(Before[End]) - Location(Before[Middle]));
+                Result.BendAfter = JJAnimReviewChecks::BendDegrees(
+                    Location(After[Middle]) - Location(After[Upper]), Location(After[End]) - Location(After[Middle]));
+            }
+            if (Move.Size() > 1.0 || FMath::Abs(Result.BendAfter - Result.BendBefore) > 3.0)
+            {
+                Results.Add(Result);
+            }
+        }
+    }
+    return Results;
 }

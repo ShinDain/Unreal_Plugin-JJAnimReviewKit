@@ -2,7 +2,7 @@
 
 UE 5.8 / Win64 Editor 전용 AnimSequence 및 AnimMontage 경계 리뷰 플러그인. 독립 repo용 기술 안내이며 2026-12-23 R12 소스를 기준으로 한다. [사용자 안내서](USER_GUIDE.ko.md), [AI 연동](../AI_USAGE.md), [엔진 호환 가정](../PORTING.md)을 참고한다.
 
-R0~R18의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청·튐 초과분·Markdown 지적 묶기·여러 클립 검사·관절 가동 범위·부위별 속도·굳은 팔·주석 임시 보관·모든 클립의 확인 요청 목록·무기 검사와 자동 표시를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
+R0~R19의 검사·시트·주석·그룹·포즈 지시·비교·원본 기준 리뷰·상호작용 대상·몽타주 경계·AI 확인 요청·튐 초과분·Markdown 지적 묶기·여러 클립 검사·관절 가동 범위·부위별 속도·굳은 팔·주석 임시 보관·모든 클립의 확인 요청 목록·무기 검사와 자동 표시·주석 대화·부위별 테이크 차이를 구현했다. R6-fix2는 코드로 만든 임시 반투명 머티리얼과 PoseableMesh 고스트를 사용하고, 실패할 때 필터된 선 고스트로 대체한다.
 
 ## 모듈과 진입점
 
@@ -36,7 +36,7 @@ flowchart TD
 | 파일 | 책임 |
 |---|---|
 | `Public/JJAnimReviewTypes.h` | 리뷰·포즈·검사·주석의 reflected DTO |
-| `Public/JJAnimReviewProfile.h` | Skeleton과 본·접지·소켓·검사 임계값 DataAsset |
+| `Public/JJAnimReviewProfile.h` | Skeleton과 본·접지·검사 임계값 DataAsset |
 | `Public/JJAnimReviewCaptureSettings.h` | 프레임·각도·셀·정면 방향 설정 |
 | `Private/JJAnimReviewService.*` | 요청 검증과 분석·저장·캡처 순서 |
 | `Private/JJAnimReviewModel.*` | 내용 해시·테이크 선택·직렬화·Markdown 요약 |
@@ -44,7 +44,7 @@ flowchart TD
 | Private/JJAnimReviewMontage.* | 슬롯·섹션의 경계 선택, 순수 튐 수치와 Markdown |
 | Private/JJAnimReviewMontageCompat.cpp | 세그먼트·노티파이 엔진 정보, 클립 시각 변환과 샘플링 |
 | `Private/JJAnimReviewFindings.*` | 검사 지적 묶기·원본/직전 비교·실패 판정·무시 본 패턴 |
-| `Private/JJAnimReviewComparison.*` | 시간 대응 포즈 비교와 차이 구간 |
+| `Private/JJAnimReviewComparison.*` | 같은 시각의 포즈를 비교한 부위별 차이 |
 | `Private/JJAnimReviewEditing.*` | 주석 변경·로컬 포즈 지시 후보 계산과 필터 후 설명문 생성 |
 | `Private/JJAnimReviewStore.*` | 출력 경계·잠금·transaction·복구·보존·클립 방향 및 이미지 저장 |
 | `Private/JJAnimReviewNoteInput*` | 공용 여러 줄 입력, PNG/DIB 클립보드와 파일 첨부 예정 목록 |
@@ -66,15 +66,13 @@ Entry는 공통 `Run`이며 UObject 작업을 game thread에서 동기 수행한
 
 `draft.json` v1은 에셋별 임시 글이다. 주석 탭은 입력칸마다 에셋 경로, 키, 원래 글을 소유한다. 키는 새 주석의 빈 문자열, 클립 방향의 `brief`, 기존 주석의 AnnotationId 중 하나다. 글 변경 후 1초 타이머를 한 번 예약하고 선택 전·클립 변경 전·닫기 시점에 바로 보관한다. 클립 변경 도중 보관이 실패하면 탭 메모리에 경로와 키를 보존하며, 돌아왔을 때 메모리의 글을 먼저 되살린다. Service와 Store는 검사 커맨드렛의 잠금과 독립적으로 키 하나를 반영하고 `.next`로 파일을 교체한다. 리뷰 생성·요약·테이크 정리는 임시 글에 접근하지 않는다.
 
-입력 위젯은 PNG 바이트나 원본 파일 경로를 메모리에 보관한다. 주석 저장은 Apply가 결정한 AnnotationId로 이미지를 가져오고, 모든 이미지 저장이 성공한 경우에만 리뷰 transaction을 시작한다. 탭은 성공한 내용 편집 후 입력을 비우며 새로고침이나 행 상태 변경에서는 입력을 유지한다. 읽기 오류 중 선택 ID를 보존하며 방향 글 비교는 CRLF를 LF로 정규화한다. 외부 방향 변경과 입력 충돌을 안내한다. 포즈 지시 텍스트의 사람이 작성한 부분과 서명된 부모 공간 수치는 순수 Notes 함수에서 나눈다.
+입력 위젯은 PNG 바이트나 원본 파일 경로를 메모리에 보관한다. Service는 작성 대상 ID와 편집 대상을 잠금 아래 확인한다. 새 이미지는 같은 ID 폴더에 복사하고 편집할 말의 검증이 성공한 뒤 저장한다. 실패하면 함께 들어온 이미지 파일을 정리한다. 새로고침에서 다른 말이 편집 대상이 되어도 진행 중이던 입력을 유지한다.
 
-### AI 확인 요청 (R12)
+### 주석 대화 (R19)
 
-영속 원본은 기존 review.json의 Annotations다. Author는 빈 문자열(사용자) 또는 ai, Reply는 사용자 답변이다. Notes::IsPendingAI는 author=ai, open, 빈 Reply·Images를 검사한다. AI의 열린 주석에 답변 또는 이미지가 있으면 답변됨이고 resolved이면 확인됨이다. 별도 상태 필드나 enum은 없다.
+영속 원본은 review.json의 Annotations다. 각 주석은 첫 말과 시간순 Replies를 가진다. Author는 빈 문자열(사용자) 또는 ai다. Notes::Turn은 대화가 resolved인지와 마지막 말의 작성자로 순서를 계산한다. Notes::Range는 구간이 있는 마지막 말부터 첫 말까지 거슬러 올라간다. Editing::EditTarget은 첫 말 수정, 마지막 답변 수정, 새 답변 추가를 결정하고 주석 탭과 저장에서 함께 쓴다. 사용자 첫 말 수정은 같은 ID를 유지하며 작성 출처를 현재 테이크로 갱신한다.
 
-커맨드렛 -Notes는 Request.Notes로 전달한다. Service가 파일을 읽고 Notes::ParseAINotes가 형식과 중복을 검증한다. 포즈 샘플 이후 ValidateAINotes가 구간·본을 확인하고 저장소를 연다. SelectTake 이후 ApplyAINotes가 질문의 구간·본 집합·문장을 대조하여 기존 요청을 재사용하고 누락된 대기만 제거한다. 새 질문에는 현재 take/content와 새 ID를 부여한다. 인자 생략은 기존 목록 유지, none은 대기 삭제다. 모든 검증·적용 계산은 파일 및 UObject 없이 호출 가능하다.
-
-Editing::Apply의 reply는 Reply·Images만 편집하며 Service가 새 이미지를 가져온 뒤 open으로 설정한다. 답변 글이 변경된 경우에도 open으로 설정한다. 기존 이미지 해제와 변경 없는 저장은 상태를 유지한다. 범위가 벗어난 AI 주석도 답변할 수 있다. 탭은 대기 행을 먼저 표시하며 원래 배열 순서를 유지한다. 답변 저장 성공 뒤 선택·글은 유지하고 첨부 예정 이미지만 비운다. 요약은 답변됨을 기존 지적에, 대기·확인됨을 별도 제목에 표시한다. 확인됨은 다음 take에 이월하지 않으며 CheckStatus는 검사로 결정한다.
+커맨드렛 -Notes는 포즈를 샘플링한 뒤 구간과 본을 검증한다. SelectTake 이후 현재 묶음을 우선해 reply 번호를 찾고, 현재 목록에서 찾지 못하면 남은 테이크를 최신부터 읽는다. 끝난 대화는 경고와 함께 건너뛴다. 같은 ID의 반복 AI 답은 마지막 AI 말을 갱신한다. 번호 오류는 저장 전에 발견한다. 살아 있는 모든 사용자 말과 이미지 경로는 이월과 정리에 포함된다.
 
 ### 모든 클립의 확인 요청 (R17)
 
@@ -105,7 +103,7 @@ Run은 무기 검사를 원본 비교에서 제외하고 직전 테이크의 포
 3. 프로필을 명시 DataAsset → 스켈레톤 JSON → 본 이름 추정 순으로 로드한다. 손상된 설정은 실행 오류다.
 4. 소스 프레임 시각에서 CPU 포즈를 샘플링하고 `pose_md5_v2` 내용 ID를 계산한다. Notes 구간·본 검증 후 에셋별 저장소 잠금을 확보하고 clip.json·targets.json을 읽는다. 원본·Loop·Skip·JointStandard 변경을 검증하고 기존 take를 복구·읽는다.
 5. 최신 내용이 같으면 최신 take 갱신, 달라지면 새 take 생성과 열린 주석 이월을 선택한다. Notes 인자가 있으면 선택된 take의 AI 확인 요청 목록을 적용한다.
-6. 현재 설정·Context로 현재, 유효한 원본들, 직전 테이크 포즈를 각각 검사한다. Findings가 검사·본·단위·축별 지적을 묶어 원본 최대값/직전값과 비교한다. 원본에 없거나 10% 및 0.5cm/3deg를 모두 초과해 악화된 지적과 본 없는 결과를 CheckStatus에 반영한다. 같은 테이크 재검사는 기존 직전 테이크를 비교한다. 포즈 차이는 독립 TakeDifferences/PoseDifferences에 보관한다.
+6. 현재 설정·Context로 현재, 유효한 원본들, 직전 테이크 포즈를 각각 검사한다. Findings가 검사·본·단위·축별 지적을 묶어 원본 최대값/직전값과 비교한다. 원본에 없거나 10% 및 0.5cm/3deg를 모두 초과해 악화된 지적과 본 없는 결과를 CheckStatus에 반영한다. 같은 테이크 재검사는 기존 직전 테이크를 비교한다. 부위별 포즈 차이는 TakeDifferences에 보관한다.
 7. clip.json을 잠금 아래 스테이징 후 교체하고 리뷰·포즈를 저장한다. capture 요청이면 sheet 생성 후 이미지 경로 또는 경고를 반영해 다시 저장한다.
 8. 보존 정책을 적용하고 경로·경고·종료 코드를 반환한다.
 
@@ -115,7 +113,7 @@ Run은 무기 검사를 원본 비교에서 제외하고 직전 테이크의 포
 
 포즈는 source-frame 기반이며 component transform과 Raw root의 0초 대비 상대 root motion을 사용한다. JSON은 Euler 기반 DTO/schema v2를 사용하지만 내용 ID는 반올림한 quaternion 부호를 정규화하는 `pose_md5_v2` 정책이다. schema 번호와 해시 버전은 별개다.
 
-검사는 foot_sliding·penetration·pop·pop_distance·joint_limits·joint_range·body_speed·arm_still·root_discontinuity·loop_mismatch·socket_drift·limb_direction·limb_flip·body_overlap 열네 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). pop·pop_distance·root_discontinuity·limb_flip은 남는 튐의 두 샘플 또는 돌아오는 튐의 한 샘플 범위를 보존한다. EngineCompat가 기준 자세의 팔다리 축과 PhysicsAsset의 캡슐 근사 도형·기준 겹침을 순수 CheckContext에 채운다. Evaluate는 현재·원본·직전 포즈에 같은 컨텍스트를 사용하며 limb_direction 및 limb_flip 지적을 가운데 본으로, body_overlap 지적을 본 쌍별 with= 메시지로 묶는다.
+검사는 foot_sliding·penetration·pop·pop_distance·joint_limits·joint_range·body_speed·arm_still·root_discontinuity·loop_mismatch·limb_direction·limb_flip·body_overlap 열세 종류다. 앞 10000샘플 제한과 근사/추정 경고를 결과에 남긴다. 내용 식별과 루프 끝점은 전체 포즈를 사용한다. PhysicsAsset joint limit은 swing/twist 근사이므로 물리 시뮬레이션의 완전 재현은 아니다. Limited 축만 검사하고, 결과는 (자식 본, 축)별 마지막 결과 인덱스를 기억해 같은 축의 연속 프레임만 한 구간으로 합친다(축이 번갈아 나와도 프레임마다 쪼개지지 않음). pop·pop_distance·root_discontinuity·limb_flip은 남는 튐의 두 샘플 또는 돌아오는 튐의 한 샘플 범위를 보존한다. EngineCompat가 기준 자세의 팔다리 축과 PhysicsAsset의 캡슐 근사 도형·기준 겹침을 순수 CheckContext에 채운다. Evaluate는 현재·원본·직전 포즈에 같은 컨텍스트를 사용하며 limb_direction 및 limb_flip 지적을 가운데 본으로, body_overlap 지적을 본 쌍별 with= 메시지로 묶는다.
 
 `joint_range`는 Service가 고른 기준과 EngineCompat가 구성한 현재 스켈레톤의 컴포넌트 공간 기준 자세를 사용한다. `JJAnimReviewJointRange`가 기준 자세와 샘플을 측정하고, Checks가 TimeSeconds로 1/30초 지속을 확인한다. Findings는 같은 본·방향·기준값의 모든 구간을 보존한다. 원본과는 최대 초과량으로 비교하고, 직전 테이크와는 심한 구간부터 차례로 짝지어 비교한다. 인접 프레임 병합을 사용하는 다른 검사는 직전 결과와 비교해 합친다.
 
@@ -125,7 +123,7 @@ Run은 무기 검사를 원본 비교에서 제외하고 직전 테이크의 포
 
 pop·pop_distance·root_discontinuity는 공통 벡터 초과분 계산을 사용한다. 위치와 회전 변화를 원본 프레임 분량으로 환산하며, pop_distance는 Pose의 부모 인덱스와 Context의 팔 Upper 본을 통해 자손까지 기준을 2배로 적용한다. limb_flip은 1/30초 기준의 스칼라 변화량과 두 구간 순변화를 비교한다. Markdown은 정렬된 지적 중 pop·pop_distance만 이름 기반 부위와 대표 지적의 최대값 프레임 범위로 묶고 모든 합계는 원래 지적 수를 유지한다. 커맨드렛의 -Assets는 인자 전체를 먼저 검증하고 Run을 순차 호출하며, 각 호출 종료 후 다음 클립 전 EngineCompat에서 가비지 컬렉션을 수행한다(A58).
 
-테이크 차이는 시간 대응 component-space 포즈를 사용하고 root motion도 포함한다. 작은 차이 0.1cm / 0.5deg는 무시하며 JSON은 상위 10개 본과 최대 50개 구간을 보존하고 md는 구간 3개를 표시한다. 본 이름·순서·부모가 다르면 비교를 생략한다. 원본의 샘플링 속도가 다르면 pop의 프레임 간격 영향을 경고한다. R5 이전 폴더와 0 채움 take는 열거하지 않으며 보존·이전·삭제하지 않는다.
+테이크 차이는 절대 시각을 맞춰 컴포넌트 위치와 부모 기준 회전을 비교한다. 부위마다 1cm 또는 3도를 넘긴 첫·마지막 프레임, 최대 이동과 회전, 대표 본과 프레임을 JSON에 적고 요약에는 차이가 큰 순서로 다섯 부위를 표시한다. 본 이름·순서·부모가 다르면 비교를 생략한다. 원본의 샘플링 속도가 다르면 pop의 프레임 간격 영향을 경고한다. R5 이전 폴더와 0 채움 take는 열거하지 않으며 보존·이전·삭제하지 않는다.
 
 ## 몽타주 경계
 
@@ -135,7 +133,7 @@ MontageCompat가 슬롯 세그먼트, 섹션 연결 및 노티파이를 읽는�
 
 Persona extender가 AnimSequence 에디터마다 버튼을 추가한다. 툴바는 프로필 선택 UI를 제공하지 않으므로 명시 프로필은 콘솔·commandlet·library를 사용한다.
 
-주석 편집 전 최신 content ID와 현재 샘플의 ID를 대조한다. 오래된 탭·변경된 에셋은 오류로 거부해 다른 포즈 버전에 주석을 붙이지 않는다. 추가 주석은 현재 프레임·선택 본을 사용하며 포즈 지시는 원본 샘플과 평가된 preview transform의 로컬 차이 후보를 만들고, GetBoneControllers의 직접 수정 본 이름으로 걸러 구조 데이터와 설명문을 함께 만든다. 루트 직접 수정 시 원본 비교 기준의 루트 잠금을 맞춰 루트 모션 모드 차이를 제외한다(A30/A32). preview 수정 자체를 원본에 저장하거나 자동 초기화하지 않는다. 본 수정 초기화 버튼은 Persona와 같은 트랜잭션 안에서 PreviewInstance만 Modify/ResetModifiedBone하며 Ctrl+Z를 지원한다. AnimGraph는 private 의존이다.
+주석 편집 전 최신 content ID와 현재 샘플의 ID를 대조한다. 오래된 탭·변경된 에셋은 오류로 거부해 다른 포즈 버전에 주석을 붙이지 않는다. 추가 주석은 현재 프레임·선택 본을 사용하며 포즈 지시는 원본 샘플과 평가된 preview transform의 로컬 차이 후보를 만들고, GetBoneControllers의 직접 수정 본 이름으로 걸러 구조 데이터로 저장한다. 양쪽 손·발·아래팔·종아리의 컴포넌트 이동과 팔꿈치·무릎의 굽힘 변화는 PoseResults에서 요약한다. 루트 직접 수정 시 원본 비교 기준의 루트 잠금을 맞춰 루트 모션 모드 차이를 제외한다(A30/A32). preview 수정 자체를 원본에 저장하거나 자동 초기화하지 않는다. 본 수정 초기화 버튼은 Persona와 같은 트랜잭션 안에서 PreviewInstance만 Modify/ResetModifiedBone하며 Ctrl+Z를 지원한다. AnimGraph는 private 의존이다.
 
 주석·고스트 UI는 기본 출력만 읽는다. 주석 ±2f 표시와 자홍색 이전 v2 포즈의 반투명 메시를 preview scene에 그린다. 고스트는 저장 포즈의 시간 보간이며 원본 메시·모프·클로스 시뮬레이션·에디터 상태 전체의 복원은 아니다.
 
@@ -143,7 +141,7 @@ Persona extender가 AnimSequence 에디터마다 버튼을 추가한다. 툴바�
 
 ## 저장·복구·보존
 
-저장 형식은 review v5, pose v2, clip v2다. R5의 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로를 사용한다. 해시는 lowercase object path UTF-8의 MD5 앞 6자리이며 이름 대소문자는 유지한다. Model의 `PrepareJson`은 v2 리뷰를 v3로, 주석의 author·reply를 추가해 v4로, 프로필과 클립의 jointStandard를 추가해 v5로 올린다. 단독 및 리뷰 내장 clip v1은 jointStandard=auto로 메모리에서 보완한다. 구버전에 신설 필드가 이미 있으면 거부한다. 형식과 값을 검증한 뒤 정상 저장하는 파일만 새 버전으로 쓴다. 다른 asset 경로가 든 review.json·clip.json은 충돌 오류로 거부한다. 손상된 transaction은 asset을 대조한 `.previous`로만 복구한다.
+저장 형식은 review v6, pose v2, clip v2다. R5의 `<에셋 이름>_<해시6>/take_<양의 정수>` 경로를 사용한다. 해시는 lowercase object path UTF-8의 MD5 앞 6자리이며 이름 대소문자는 유지한다. Model의 `PrepareJson`은 v2 리뷰를 v3로, 주석의 author·reply를 추가해 v4로, 프로필과 클립의 jointStandard를 추가해 v5로 올린다. v5에서 v6으로 바꿀 때 기존 답변·이미지·방향 글을 옮기고 읽을 수 있는 옛 포즈 수치를 구조 데이터로 옮긴다. 수치를 읽을 수 없으면 원문을 유지한다. 지난 테이크의 차이 수치는 v6 형식으로 재계산하는 시점부터 표시한다. 단독 및 리뷰 내장 clip v1은 jointStandard=auto로 메모리에서 보완한다. 구버전에 신설 필드가 이미 있으면 거부한다. 형식과 값을 검증한 뒤 정상 저장하는 파일만 새 버전으로 쓴다. 다른 asset 경로가 든 review.json·clip.json은 충돌 오류로 거부한다. 손상된 transaction은 asset을 대조한 `.previous`로만 복구한다.
 
 `JJAnimReviewNotes.*`는 구간 검증, 주석 대상·범례·줄, 템플릿/사용자 그룹 병합, 그룹 JSON, 미참조 이미지 폴더 계산을 맡는다. 모두 합성 본·부모·주석·take 배열만으로 호출할 수 있다. `Frame`은 시작이며 `EndFrame=INDEX_NONE`은 단일 프레임을 뜻한다. 그룹 주석은 GroupName과 Bones 사본을 보존하며 단일 Bone 필드도 유지한다. 같은 그룹 이름의 사본이 여러 개면 md 범례는 합집합이고 원본 주석별 사본은 JSON에 남는다.
 

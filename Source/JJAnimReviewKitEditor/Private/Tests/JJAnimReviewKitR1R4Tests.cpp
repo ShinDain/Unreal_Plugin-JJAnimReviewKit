@@ -6,6 +6,7 @@
 #include "JJAnimReviewComparison.h"
 #include "JJAnimReviewEditing.h"
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewNotes.h"
 #include "JJAnimReviewSheet.h"
 
 namespace JJAnimReviewKitR1R4TestsPrivate
@@ -278,51 +279,6 @@ bool FJJAnimReviewLoopMismatchTest::RunTest(const FString& Parameters)
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewSocketDriftTest,
-    "JJAnimReviewKit.Checks.SocketDrift", AnimR1R4TestFlags)
-
-bool FJJAnimReviewSocketDriftTest::RunTest(const FString& Parameters)
-{
-    FJJReviewProfileSettings Profile = OnlyCheck(TEXT("socket_drift"), 2.0);
-    FJJReviewSocketBonePair Pair;
-    Pair.Socket = TEXT("weapon_r");
-    Pair.Bone = TEXT("hand_r");
-    Profile.SocketBonePairs = { Pair };
-
-    FJJReviewCheckContext Context;
-    FJJReviewSocket Socket;
-    Socket.Socket = TEXT("weapon_r");
-    Socket.Parent = TEXT("root");
-    Socket.Target = TEXT("hand_r");
-    Context.Sockets = { Socket };
-
-    const FJJReviewPoseData Fixed = MakePose(10, [](int32 Frame, FFrameState& State)
-    {
-        State.Root.X = Frame * 2.0;
-        State.Hand.X = Frame * 2.0;
-    });
-    TestEqual(TEXT("Hand moving with its socket parent passes"),
-        CountStatus(JJAnimReviewChecks::Evaluate(Fixed, Profile, Context), TEXT("socket_drift"), TEXT("passed")), 1);
-
-    // Hand moves away from the socket parent (root) mostly along the root→hand line: ~0.96cm per frame.
-    const FJJReviewPoseData Drifting = MakePose(10, [](int32 Frame, FFrameState& State)
-    {
-        State.Hand.Z = 100.0 + Frame * 1.0;
-    });
-    const FJJReviewCheckResult* Failure = FindStatus(
-        JJAnimReviewChecks::Evaluate(Drifting, Profile, Context), TEXT("socket_drift"), TEXT("failed"));
-    TestNotNull(TEXT("Hand drifting from the socket is detected"), Failure);
-    if (Failure)
-    {
-        TestEqual(TEXT("Drift names the socket"), Failure->Bone, FName(TEXT("weapon_r")));
-    }
-
-    const FJJReviewCheckContext Unresolved;
-    TestEqual(TEXT("Unresolved socket binding warns"),
-        CountStatus(JJAnimReviewChecks::Evaluate(Fixed, Profile, Unresolved), TEXT("socket_drift"), TEXT("warning")), 1);
-    return true;
-}
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewJointLimitsTest,
     "JJAnimReviewKit.Checks.JointLimits", AnimR1R4TestFlags)
 
@@ -450,7 +406,7 @@ bool FJJAnimReviewCleanAndInputTest::RunTest(const FString& Parameters)
         }
     }
     TestEqual(TEXT("Clean data has no failures (no false positives)"), Failed, 0);
-    TestTrue(TEXT("Default profile runs all fourteen checks"), Profile.Checks.Num() == 14);
+    TestTrue(TEXT("Default profile runs all thirteen checks"), Profile.Checks.Num() == 13);
 
     FJJReviewPoseData Broken = Clean;
     Broken.Samples[3].ComponentTransforms.Pop();
@@ -526,8 +482,6 @@ bool FJJAnimReviewEditingTest::RunTest(const FString& Parameters)
     Note.Frame = 1;
     Note.Bone = TEXT("hand_r");
     Note.Text = TEXT("raise the hand");
-    Note.Direction = TEXT("+Z");
-    Note.Amount = TEXT("little");
     TestTrue(TEXT("Add succeeds"), JJAnimReviewEditing::Apply(Bundle, Note, TEXT("add"), Error));
     if (!TestEqual(TEXT("One annotation added"), Bundle.Annotations.Num(), 1))
     {
@@ -541,7 +495,6 @@ bool FJJAnimReviewEditingTest::RunTest(const FString& Parameters)
 
     FJJReviewAnnotation Updated = Added;
     Updated.Text = TEXT("raise the hand more");
-    Updated.Amount = TEXT("much");
     TestTrue(TEXT("Update succeeds"), JJAnimReviewEditing::Apply(Bundle, Updated, TEXT("update"), Error));
     TestEqual(TEXT("Update keeps the id for a note of this take"), Bundle.Annotations[0].AnnotationId, Added.AnnotationId);
     TestEqual(TEXT("Update changes the text"), Bundle.Annotations[0].Text, Updated.Text);
@@ -551,16 +504,11 @@ bool FJJAnimReviewEditingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Reopen succeeds"), JJAnimReviewEditing::Apply(Bundle, Bundle.Annotations[0], TEXT("reopen"), Error));
     TestEqual(TEXT("Reopen marks open"), Bundle.Annotations[0].Status, FString(TEXT("open")));
 
-    FJJReviewAnnotation BadDirection = Note;
-    BadDirection.Direction = TEXT("up");
-    TestFalse(TEXT("Invalid direction is rejected"), JJAnimReviewEditing::Apply(Bundle, BadDirection, TEXT("add"), Error));
-
     // Editing a carried note re-authors it in the current take (D15: origin follows content).
     FJJReviewAnnotation Carried;
     Carried.AnnotationId = TEXT("carried-1");
     Carried.AuthoredTake = TEXT("take_1");
     Carried.AuthoredContentId = TEXT("pose_md5_v2:old");
-    Carried.bFromPreviousVersion = true;
     Carried.Frame = 2;
     Carried.Text = TEXT("old note");
     Bundle.Annotations.Add(Carried);
@@ -575,7 +523,7 @@ bool FJJAnimReviewEditingTest::RunTest(const FString& Parameters)
     if (Reauthored)
     {
         TestEqual(TEXT("Edited carried note is authored by the current take"), Reauthored->AuthoredTake, Bundle.Take);
-        TestFalse(TEXT("Edited carried note is no longer from a previous version"), Reauthored->bFromPreviousVersion);
+        TestFalse(TEXT("Edited carried note is no longer from a previous version"), Reauthored->AuthoredTake != Bundle.Take);
     }
 
     const int32 Before = Bundle.Annotations.Num();
@@ -603,8 +551,7 @@ bool FJJAnimReviewPoseInstructionTest::RunTest(const FString& Parameters)
     Preview.ComponentTransforms[FootBone] = FJJReviewTransform::FromTransform(
         FTransform(FQuat::Identity, FVector(0.05, 10.0, 0.0)));
 
-    FString Signed;
-    const TArray<FJJReviewPoseDifference> Differences = JJAnimReviewEditing::PoseInstructions(Original, Preview, Signed);
+    const TArray<FJJReviewPoseDifference> Differences = JJAnimReviewEditing::PoseInstructions(Original, Preview);
     TestEqual(TEXT("Only the hand change is kept"), Differences.Num(), 1);
     if (Differences.Num() == 1)
     {
@@ -612,7 +559,9 @@ bool FJJAnimReviewPoseInstructionTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Difference is at the preview frame"), Differences[0].Frame, 7);
         TestTrue(TEXT("Rotation is about 20 degrees"), FMath::IsNearlyEqual(Differences[0].RotationDegrees, 20.0, 0.1));
     }
-    TestTrue(TEXT("Signed instruction text mentions the hand"), Signed.Contains(TEXT("hand_r")));
+    FJJReviewAnnotation Instruction;
+    Instruction.PoseInstructions = Differences;
+    TestTrue(TEXT("Signed instruction text mentions the hand"), JJAnimReviewNotes::PoseText(Instruction, 90.0).Contains(TEXT("hand_r")));
 
     // A parent rotation moves children in component space but not in local space.
     FJJReviewPoseData Chain = Original;
@@ -624,12 +573,12 @@ bool FJJAnimReviewPoseInstructionTest::RunTest(const FString& Parameters)
         ChainPreview.ComponentTransforms[Bone] = FJJReviewTransform::FromTransform(
             Chain.Samples[0].ComponentTransforms[Bone].ToTransform() * RootDelta);
     }
-    const TArray<FJJReviewPoseDifference> ChainDifferences = JJAnimReviewEditing::PoseInstructions(Chain, ChainPreview, Signed);
+    const TArray<FJJReviewPoseDifference> ChainDifferences = JJAnimReviewEditing::PoseInstructions(Chain, ChainPreview);
     TestEqual(TEXT("Rotating the root reports only the root"), ChainDifferences.Num(), 1);
 
     FJJReviewPoseSample WrongShape = Preview;
     WrongShape.ComponentTransforms.Pop();
-    TestEqual(TEXT("Mismatched bone count yields nothing"), JJAnimReviewEditing::PoseInstructions(Original, WrongShape, Signed).Num(), 0);
+    TestEqual(TEXT("Mismatched bone count yields nothing"), JJAnimReviewEditing::PoseInstructions(Original, WrongShape).Num(), 0);
     return true;
 }
 
@@ -644,8 +593,7 @@ bool FJJAnimReviewComparisonTest::RunTest(const FString& Parameters)
     });
 
     const FJJReviewComparison Same = JJAnimReviewComparison::Compare(Previous, Previous);
-    TestEqual(TEXT("Identical takes have no maxima"), Same.Maxima.Num(), 0);
-    TestEqual(TEXT("Identical takes have no ranges"), Same.Ranges.Num(), 0);
+    TestEqual(TEXT("Identical takes have no ranges"), Same.Differences.Num(), 0);
 
     // Hand differs by 5cm from frame 10 to 14; foot rotates 30 degrees at frame 3 only.
     const FJJReviewPoseData Current = MakePose(20, [](int32 Frame, FFrameState& State)
@@ -657,13 +605,13 @@ bool FJJAnimReviewComparisonTest::RunTest(const FString& Parameters)
         }
     });
     const FJJReviewComparison Changed = JJAnimReviewComparison::Compare(Current, Previous);
-    TestEqual(TEXT("Two bones differ"), Changed.Maxima.Num(), 2);
-    if (Changed.Maxima.Num() == 2)
+    TestEqual(TEXT("Two bones differ"), Changed.Differences.Num(), 2);
+    if (Changed.Differences.Num() == 2)
     {
-        TestEqual(TEXT("Largest normalized difference first (30deg/0.5 > 5cm/0.1)"), Changed.Maxima[0].Bone, FName(TEXT("foot_l")));
-        TestTrue(TEXT("Hand difference is about 5cm"), FMath::IsNearlyEqual(Changed.Maxima[1].TranslationCm, 5.0, 0.01));
+        TestEqual(TEXT("Largest normalized difference first (30deg/0.5 > 5cm/0.1)"), Changed.Differences[0].Bone, FName(TEXT("foot_l")));
+        TestTrue(TEXT("Hand difference is about 5cm"), FMath::IsNearlyEqual(Changed.Differences[1].MoveCm, 5.0, 0.01));
     }
-    const FJJReviewCheckResult* HandRange = Changed.Ranges.FindByPredicate([](const FJJReviewCheckResult& Range)
+    const FJJReviewTakeDifference* HandRange = Changed.Differences.FindByPredicate([](const FJJReviewTakeDifference& Range)
     {
         return Range.Bone == FName(TEXT("hand_r"));
     });
@@ -674,12 +622,10 @@ bool FJJAnimReviewComparisonTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Hand range ends at 14"), HandRange->EndFrame, 14);
     }
 
-    TestEqual(TEXT("TopCount limits maxima"), JJAnimReviewComparison::Compare(Current, Previous, 1).Maxima.Num(), 1);
-
     FJJReviewPoseData Renamed = Current;
     Renamed.BoneNames[2] = TEXT("hand_l");
     const FJJReviewComparison Skipped = JJAnimReviewComparison::Compare(Renamed, Previous);
-    TestEqual(TEXT("Hierarchy change skips comparison"), Skipped.Maxima.Num(), 0);
+    TestEqual(TEXT("Hierarchy change skips comparison"), Skipped.Differences.Num(), 0);
     TestEqual(TEXT("Hierarchy change warns"), Skipped.Warnings.Num(), 1);
 
     const FTransform Mid = JJAnimReviewComparison::AtTime(Previous, HandBone, 2.5 / 30.0);

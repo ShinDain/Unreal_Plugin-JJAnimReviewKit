@@ -203,15 +203,8 @@ bool FJJAnimReviewR10TextTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Plain text is all message"), Message == TEXT("그냥 글") && Instruction.IsEmpty());
 
     FJJReviewAnnotation Note = R10Note(FString::ChrN(300, TEXT('a')) + TEXT("\nend"));
-    Note.Amount = TEXT("little");
-    TestTrue(TEXT("Default amount is not shown"), !AnnotationLine(Note).Contains(TEXT("little")) && !AnnotationLine(Note).Contains(TEXT("  ")));
     TestTrue(TEXT("List keeps the whole text and its line break"), AnnotationLine(Note, MAX_int32, true).EndsWith(TEXT("a\nend")));
     TestFalse(TEXT("The old default still cuts"), AnnotationLine(Note).Contains(TEXT("end")));
-    Note.Amount = TEXT("much");
-    TestTrue(TEXT("A chosen amount is shown"), AnnotationLine(Note).Contains(TEXT("much")));
-    Note.Amount = TEXT("little");
-    Note.Direction = TEXT("+X");
-    TestTrue(TEXT("little stays with a direction"), AnnotationLine(Note).Contains(TEXT("+X little")));
 
     Note.AuthoredTake = TEXT("take_3");
     TestEqual(TEXT("Length changed"), AuthoredTakeLabel(Note, TEXT("take_5"), { { TEXT("take_3"), 90 }, { TEXT("take_5"), 72 } }),
@@ -243,7 +236,7 @@ bool FJJAnimReviewR10TextTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("No target failure: same order as before"), Plain.Find(TEXT("pop_129")) < Plain.Find(TEXT("pop_128")));
 
     Bundle.Findings.Reset();
-    Note = R10Note(TEXT("팔을 올려") + Signature);
+    Note = R10Note(TEXT("팔을 올려"));
     Note.AnnotationId = TEXT("n");
     Note.AuthoredTake = Bundle.Take;
     Note.AuthoredContentId = Bundle.ContentId;
@@ -260,7 +253,7 @@ bool FJJAnimReviewR10TextTest::RunTest(const FString& Parameters)
     const FString Noted = JJAnimReviewModel::MakeMarkdown(Bundle, TEXT("대상: 상자(바닥)"), Context);
     TestTrue(TEXT("Direction on one line"), Noted.Contains(TEXT("방향: 더 무겁게 끝은 천천히\n방향 이미지: notes/brief/")));
     TestTrue(TEXT("Direction follows the target line"), Noted.Find(TEXT("대상: 상자")) < Noted.Find(TEXT("방향: ")));
-    TestTrue(TEXT("Five largest rotations"), Noted.Contains(TEXT("포즈 지시(의도 참고용, 수치를 그대로 따르지 않는다): bone6 6.2deg 0.0cm, bone5"))
+    TestTrue(TEXT("Five largest rotations"), Noted.Contains(TEXT("포즈 지시(의도 참고용, 수치를 그대로 따르지 않는다): bone6 6.2deg, bone5"))
         && Noted.Contains(TEXT("bone2 ")) && !Noted.Contains(TEXT("bone1 ")) && Noted.Contains(TEXT("외 2개")));
     TestFalse(TEXT("Raw pose numbers are gone"), Noted.Contains(TEXT("Preview pose instruction")));
     Context.bBriefReadFailed = true;
@@ -825,7 +818,7 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
     {
         return false;
     }
-    TestTrue(TEXT("Whole text, no default amount"), Disk[0].Text.Replace(TEXT("\r\n"), TEXT("\n")) == TEXT("첫 주석\n둘째 줄") && Disk[0].Amount.IsEmpty());
+    TestTrue(TEXT("Whole text, no default amount"), Disk[0].Text.Replace(TEXT("\r\n"), TEXT("\n")) == TEXT("첫 주석\n둘째 줄"));
     TestTrue(TEXT("The input is cleared after saving"), Get(Note).IsEmpty());
     Set(Note, TEXT("두번째"));
     R10Click(Tab, TEXT("현재 위치에 추가"));
@@ -841,7 +834,7 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
     Set(Note, TEXT("두번째 수정"));
     TestTrue(TEXT("Reopen the first row meanwhile"), R10Click(Tab, TEXT("다시 열기")));
     TestEqual(TEXT("The edit in progress stays"), Get(Note), FString(TEXT("두번째 수정")));
-    R10Click(Tab, TEXT("선택 주석 수정"));
+    R10Click(Tab, TEXT("글 수정"));
     Disk = Notes(R10Idle);
     TestTrue(TEXT("The selected note is updated, not the other"), Disk.Num() == 2 && Disk[0].Text.StartsWith(TEXT("첫 주석")) && Disk[0].Status == TEXT("open") && Disk[1].Text == TEXT("두번째 수정"));
 
@@ -873,7 +866,6 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
             {
                 Carried.AuthoredTake = Next.Take;
                 Carried.AuthoredContentId = Next.ContentId;
-                Carried.bFromPreviousVersion = false;
             }
             TestTrue(TEXT("Second take saved: ") + Error, Store.Save(Next, Pose, Error));
         }
@@ -887,7 +879,7 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
     Set(Note, TEXT("이어 쓰기"));
     TestTrue(TEXT("Detach one image of the carried note"), R10Click(Tab, TEXT("첨부 해제")));
     TestEqual(TEXT("The text in progress stays"), Get(Note), FString(TEXT("이어 쓰기")));
-    R10Click(Tab, TEXT("선택 주석 수정"));
+    R10Click(Tab, TEXT("글 수정"));
     Disk = Notes(R10Idle);
     TestTrue(TEXT("The selection followed the renamed note"), Disk.Num() == 2 && Disk[1].Text == TEXT("이어 쓰기") && Disk[1].Images.Num() == 1);
 
@@ -949,7 +941,7 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
     R10Click(Tab, TEXT("새로고침"));
     IFileManager::Get().Move(*Real, *(Real + TEXT(".away")));
     R10Click(Tab, TEXT("새로고침"));
-    R10Click(Tab, TEXT("선택 주석 수정"));
+    R10Click(Tab, TEXT("글 수정"));
     TestTrue(TEXT("F3: the edited note is still selected after a failed refresh"), Notes(R10Idle)[0].Text == TEXT("첫 주석 고침"));
     R10ClickContaining(Tab, TEXT("첫 주석"));
 
@@ -962,7 +954,7 @@ bool FJJAnimReviewR10TabTest::RunTest(const FString& Parameters)
     const FString Before = R10Text(Directory / TEXT("take_3/review.json"));
     Set(Note, TEXT("워크 글"));
     R10Click(Tab, TEXT("현재 위치에 추가"));
-    R10Click(Tab, TEXT("선택 주석 수정"));
+    R10Click(Tab, TEXT("글 수정"));
     TestTrue(TEXT("Notes need a review"), R10Text(Directory / TEXT("take_3/review.json")) == Before && !IFileManager::Get().DirectoryExists(*(WalkDirectory / TEXT("take_1"))));
     Set(Brief, TEXT("워크 방향"));
     R10Click(Tab, TEXT("방향 저장"));

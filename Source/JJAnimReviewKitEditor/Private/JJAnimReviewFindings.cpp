@@ -68,7 +68,7 @@ TArray<FJJReviewFinding> JJAnimReviewFindings::Group(const TArray<FJJReviewCheck
     TArray<FJJReviewFinding> Result;
     for (const FJJReviewCheckResult& Check : Checks)
     {
-        if (Check.Bone.IsNone() || Check.Check == TEXT("take_difference")
+        if (Check.Bone.IsNone()
             || (Check.Status != TEXT("failed") && Check.Status != TEXT("warning")))
         {
             continue;
@@ -230,7 +230,7 @@ FString JJAnimReviewFindings::CheckStatus(const TArray<FJJReviewFinding>& Findin
     }
     for (const FJJReviewCheckResult& Check : Checks)
     {
-        if (!Check.Bone.IsNone() || Check.Check == TEXT("take_difference"))
+        if (!Check.Bone.IsNone())
         {
             continue;
         }

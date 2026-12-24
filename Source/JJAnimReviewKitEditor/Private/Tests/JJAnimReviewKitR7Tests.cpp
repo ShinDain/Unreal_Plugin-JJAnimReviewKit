@@ -102,28 +102,27 @@ bool FJJAnimReviewR7PoseInstructionsModifiedTest::RunTest(const FString& Paramet
         FTransform(FQuat(FRotator(0.0, 20.0, 0.0)), FVector(0.0, -30.0, 130.0)));
     Preview.ComponentTransforms[3] = FJJReviewTransform::FromTransform(FTransform(FVector(0.12, -40.0, 130.0)));
 
-    FString AllText;
-    const TArray<FJJReviewPoseDifference> All = JJAnimReviewEditing::PoseInstructions(Original, Preview, AllText);
+    const TArray<FJJReviewPoseDifference> All = JJAnimReviewEditing::PoseInstructions(Original, Preview);
     TestEqual(TEXT("Without a modified set, the noise is reported too (old behavior)"), All.Num(), 2);
 
     const TSet<FName> Modified = { FName(TEXT("hand_r")) };
-    FString Text;
-    const TArray<FJJReviewPoseDifference> Filtered = JJAnimReviewEditing::PoseInstructions(Original, Preview, Text, 0.1, 0.5, &Modified);
+    const TArray<FJJReviewPoseDifference> Filtered = JJAnimReviewEditing::PoseInstructions(Original, Preview, 0.1, 0.5, &Modified);
     TestEqual(TEXT("Only the modified hand is reported"), Filtered.Num(), 1);
     if (Filtered.Num() == 1)
     {
         TestEqual(TEXT("Reported bone is the hand"), Filtered[0].Bone, FName(TEXT("hand_r")));
         TestEqual(TEXT("Frame comes from the preview sample"), Filtered[0].Frame, 4);
     }
+    FJJReviewAnnotation Instruction;
+    Instruction.PoseInstructions = Filtered;
+    const FString Text = JJAnimReviewNotes::PoseText(Instruction, 90.0);
     TestTrue(TEXT("Text names the hand"), Text.Contains(TEXT("hand_r")));
     TestFalse(TEXT("Text omits the unmodified virtual bone"), Text.Contains(TEXT("VB hand_r_prop")));
 
     // Modified bone without an actual difference: nothing to report, text stays empty.
     const TSet<FName> OnlyRoot = { FName(TEXT("root")) };
-    FString RootText;
     TestEqual(TEXT("Modified bone with no change reports nothing"),
-        JJAnimReviewEditing::PoseInstructions(Original, Preview, RootText, 0.1, 0.5, &OnlyRoot).Num(), 0);
-    TestTrue(TEXT("Empty result gives empty text"), RootText.IsEmpty());
+        JJAnimReviewEditing::PoseInstructions(Original, Preview, 0.1, 0.5, &OnlyRoot).Num(), 0);
     return true;
 }
 

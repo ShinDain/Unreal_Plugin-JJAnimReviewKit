@@ -42,8 +42,8 @@ namespace JJAnimReviewKitR12TestsPrivate
     const FString R12Content = TEXT("pose_md5_v2:00000000000000000000000000000012");
     const FString R12Fake = TEXT("/Game/ClaudeTest/Fake.Fake");
     const FString R12Idle = TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/Tutorial_Idle.Tutorial_Idle");
-    const FString R12PendingHeader = TEXT("## 사용자 확인 대기 (답을 기다리는 중, 고치지 않는다)");
-    const FString R12ConfirmedHeader = TEXT("## 사용자가 확인함");
+    const FString R12PendingHeader = TEXT("## 답을 기다리는 중 (고치지 않는다)");
+    const FString R12ConfirmedHeader = TEXT("## 끝난 지시 (다시 반영하지 않는다)");
 
     FJJReviewBundle R12Bundle(int32 TakeNumber = 2)
     {
@@ -102,10 +102,16 @@ namespace JJAnimReviewKitR12TestsPrivate
         JJAnimReviewModel::ToJson(Bundle, Json);
         const TSharedPtr<FJsonObject> Object = R12Parse(Json);
         Object->SetNumberField(TEXT("schemaVersion"), Version);
+        Object->SetArrayField(TEXT("poseDifferences"), {});
         for (const auto& Value : Object->GetArrayField(TEXT("annotations")))
         {
-            Value->AsObject()->RemoveField(TEXT("author"));
-            Value->AsObject()->RemoveField(TEXT("reply"));
+            const TSharedPtr<FJsonObject> Note = Value->AsObject();
+            Note->RemoveField(TEXT("author"));
+            Note->RemoveField(TEXT("replies"));
+            Note->RemoveField(TEXT("poseResults"));
+            Note->SetStringField(TEXT("direction"), TEXT(""));
+            Note->SetStringField(TEXT("amount"), TEXT(""));
+            Note->SetBoolField(TEXT("bFromPreviousVersion"), false);
         }
         // Fields added by v5: the joint standard in the profile and the v2 clip.
         Object->GetObjectField(TEXT("profileSettings"))->RemoveField(TEXT("jointStandard"));
@@ -308,9 +314,9 @@ bool FJJAnimReviewR12MigrationTest::RunTest(const FString& Parameters)
         {
             continue;
         }
-        TestEqual(TEXT("Becomes v5"), Loaded.SchemaVersion, 5);
+        TestEqual(TEXT("Becomes v6"), Loaded.SchemaVersion, 6);
         TestTrue(TEXT("User note, no reply"), Loaded.Annotations.Num() == 1 && Loaded.Annotations[0].Author.IsEmpty()
-            && Loaded.Annotations[0].Reply.IsEmpty() && Loaded.Annotations[0].Text == TEXT("user"));
+            && Loaded.Annotations[0].Replies.IsEmpty() && Loaded.Annotations[0].Text == TEXT("user"));
         for (const TCHAR* Field : { TEXT("author"), TEXT("reply") })
         {
             const TSharedPtr<FJsonObject> Old = R12AsOld(Bundle, Version);
@@ -320,16 +326,16 @@ bool FJJAnimReviewR12MigrationTest::RunTest(const FString& Parameters)
     }
 
     FJJReviewAnnotation Ai = R12Note(TEXT("a"), TEXT("ai"), TEXT("question"));
-    Ai.Reply = TEXT("줄1\n줄2");
+    Ai.Replies.AddDefaulted_GetRef().Text = TEXT("줄1\n줄2");
     Bundle.Annotations.Add(Ai);
     FString Json;
     JJAnimReviewModel::ToJson(Bundle, Json);
     FJJReviewBundle Loaded;
-    TestTrue(FString::Printf(TEXT("v5 round trip (%s)"), *Error), R12Reads(Json, Loaded, Error));
+    TestTrue(FString::Printf(TEXT("v6 round trip (%s)"), *Error), R12Reads(Json, Loaded, Error));
     FString Again;
     JJAnimReviewModel::ToJson(Loaded, Again);
     TestEqual(TEXT("Round trip is stable"), Again, Json);
-    TestEqual(TEXT("Written as v5"), static_cast<int32>(R12Parse(Json)->GetNumberField(TEXT("schemaVersion"))), 5);
+    TestEqual(TEXT("Written as v6"), static_cast<int32>(R12Parse(Json)->GetNumberField(TEXT("schemaVersion"))), 6);
 
     auto Bad = [&](const TCHAR* Label, int32 Index, TFunctionRef<void(FJsonObject&)> Change)
     {
@@ -337,15 +343,15 @@ bool FJJAnimReviewR12MigrationTest::RunTest(const FString& Parameters)
         Change(*Object->GetArrayField(TEXT("annotations"))[Index]->AsObject());
         TestFalse(Label, R12Reads(R12Write(Object), Loaded, Error));
     };
-    Bad(TEXT("v4 without author"), 0, [](FJsonObject& Note) { Note.RemoveField(TEXT("author")); });
-    Bad(TEXT("v4 without reply"), 0, [](FJsonObject& Note) { Note.RemoveField(TEXT("reply")); });
+    Bad(TEXT("v6 without author"), 0, [](FJsonObject& Note) { Note.RemoveField(TEXT("author")); });
+    Bad(TEXT("v6 without replies"), 0, [](FJsonObject& Note) { Note.RemoveField(TEXT("replies")); });
     Bad(TEXT("Unknown author"), 1, [](FJsonObject& Note) { Note.SetStringField(TEXT("author"), TEXT("bot")); });
     Bad(TEXT("Author case"), 1, [](FJsonObject& Note) { Note.SetStringField(TEXT("author"), TEXT("AI")); });
     Bad(TEXT("User note with reply"), 0, [](FJsonObject& Note) { Note.SetStringField(TEXT("reply"), TEXT("x")); });
     Bad(TEXT("Reply of another type"), 1, [](FJsonObject& Note) { Note.SetArrayField(TEXT("reply"), {}); });
     const TSharedPtr<FJsonObject> Future = R12Parse(Json);
-    Future->SetNumberField(TEXT("schemaVersion"), 6);
-    TestFalse(TEXT("v6 is rejected"), R12Reads(R12Write(Future), Loaded, Error));
+    Future->SetNumberField(TEXT("schemaVersion"), 7);
+    TestFalse(TEXT("v7 is rejected"), R12Reads(R12Write(Future), Loaded, Error));
     return true;
 }
 
@@ -386,12 +392,12 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
             continue;
         }
         Notes += Bundle.Annotations.Num();
-        TestTrue(TEXT("Migrated to v5, no notes invented for old records: ") + File, Bundle.SchemaVersion == 5
-            && (Version >= 4 || !Bundle.Annotations.ContainsByPredicate([](const FJJReviewAnnotation& Note) { return !Note.Author.IsEmpty() || !Note.Reply.IsEmpty(); })));
+        TestTrue(TEXT("Migrated to v6, no notes invented for old records: ") + File, Bundle.SchemaVersion == 6
+            && (Version >= 4 || !Bundle.Annotations.ContainsByPredicate([](const FJJReviewAnnotation& Note) { return !Note.Author.IsEmpty() || !Note.Replies.IsEmpty(); })));
         FString Written;
         FJJReviewBundle Back;
-        TestTrue(TEXT("Writes v5 that reads again: ") + File, JJAnimReviewModel::ToJson(Bundle, Written) && R12Reads(Written, Back, Error)
-            && static_cast<int32>(R12Parse(Written)->GetNumberField(TEXT("schemaVersion"))) == 5);
+        TestTrue(TEXT("Writes v6 that reads again: ") + File, JJAnimReviewModel::ToJson(Bundle, Written) && R12Reads(Written, Back, Error)
+            && static_cast<int32>(R12Parse(Written)->GetNumberField(TEXT("schemaVersion"))) == 6);
         // No v3 record exists on disk, so one is made from each v2 record. Newer records may hold values v3 cannot.
         FString Again;
         if (Version > 3)
@@ -459,7 +465,7 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
     }
     TestTrue(TEXT("Latest take saves: ") + Error, Store.ReadPose(Takes.Last(), Pose, Error) && Store.Save(Takes.Last(), Pose, Error));
     const FString Latest = Copy / Takes.Last().Take / TEXT("review.json");
-    TestEqual(TEXT("The saved take is v5"), static_cast<int32>(R12Parse(R12Text(Latest))->GetNumberField(TEXT("schemaVersion"))), 5);
+    TestEqual(TEXT("The saved take is v6"), static_cast<int32>(R12Parse(R12Text(Latest))->GetNumberField(TEXT("schemaVersion"))), 6);
     for (const auto& Pair : Copied)
     {
         if (Pair.Key.EndsWith(TEXT("review.json")) && !Pair.Key.Contains(TEXT("/") + Takes.Last().Take + TEXT("/")))
@@ -572,13 +578,14 @@ bool FJJAnimReviewR12ApplyTest::RunTest(const FString& Parameters)
     Keep.Bone = NAME_None;
     FJJReviewAnnotation Drop = R12Note(TEXT("drop"), TEXT("ai"), TEXT("drop"));
     FJJReviewAnnotation Answered = R12Note(TEXT("answered"), TEXT("ai"), TEXT("answered"));
-    Answered.Reply = TEXT("yes");
+    Answered.Replies.AddDefaulted_GetRef().Text = TEXT("yes");
     FJJReviewAnnotation Pictured = R12Note(TEXT("pictured"), TEXT("ai"), TEXT("pictured"));
-    Pictured.Images = { TEXT("notes/a/b.png") };
+    Pictured.Replies.AddDefaulted_GetRef().Images = { TEXT("notes/a/b.png") };
     FJJReviewAnnotation Done = R12Note(TEXT("done"), TEXT("ai"), TEXT("done"));
     Done.Status = TEXT("resolved");
     Bundle.Annotations = { User, Keep, Drop, Answered, Pictured, Done };
-    TestTrue(TEXT("Pending rule"), IsPendingAI(Keep) && !IsPendingAI(User) && !IsPendingAI(Answered) && !IsPendingAI(Pictured) && !IsPendingAI(Done));
+    TestTrue(TEXT("Pending rule"), Turn(Keep) == EJJReviewTurn::User && Turn(User) != EJJReviewTurn::User
+        && Turn(Answered) != EJJReviewTurn::User && Turn(Pictured) != EJJReviewTurn::User && Turn(Done) != EJJReviewTurn::User);
 
     auto Request = [](const TCHAR* Text)
     {
@@ -599,14 +606,17 @@ bool FJJAnimReviewR12ApplyTest::RunTest(const FString& Parameters)
     }
     TestEqual(TEXT("Only the unlisted pending one goes, one is added"), FString::Join(Texts, TEXT(",")), FString(TEXT("user,keep,answered,pictured,done,new")));
     TestEqual(TEXT("Same question keeps its ID"), R12Find(Bundle.Annotations, TEXT("keep"))->AnnotationId, FString(TEXT("keep")));
-    TestEqual(TEXT("Answered keeps its reply"), R12Find(Bundle.Annotations, TEXT("answered"))->Reply, FString(TEXT("yes")));
+    TestEqual(TEXT("Answered keeps its reply"), JJAnimReviewEditing::EditableMessage(*R12Find(Bundle.Annotations, TEXT("answered"))).Text, FString(TEXT("yes")));
     TestEqual(TEXT("Confirmed is not asked again"), R12Find(Bundle.Annotations, TEXT("done"))->Status, FString(TEXT("resolved")));
     const FJJReviewAnnotation* Added = R12Find(Bundle.Annotations, TEXT("new"));
     FGuid Id;
     TestTrue(TEXT("New item: id, origin, status"), Added && FGuid::ParseExact(Added->AnnotationId, EGuidFormats::Digits, Id)
         && Added->AuthoredTake == TEXT("take_3") && Added->AuthoredContentId == R12Content && Added->Status == TEXT("open") && Added->Author == TEXT("ai"));
+    Bundle.Warnings.Reset();
+    ApplyAINotes(Bundle, List);
     FString Once;
     JJAnimReviewModel::ToJson(Bundle, Once);
+    Bundle.Warnings.Reset();
     ApplyAINotes(Bundle, List);
     FString Twice;
     JJAnimReviewModel::ToJson(Bundle, Twice);
@@ -640,13 +650,14 @@ bool FJJAnimReviewR12ReplyTest::RunTest(const FString& Parameters)
     FJJReviewBundle Bundle = R12Bundle(3);
     FJJReviewAnnotation Ai = R12Note(TEXT("a"), TEXT("ai"), TEXT("question"), 500000, 500010);
     Ai.AuthoredTake = TEXT("take_1");
-    Ai.bFromPreviousVersion = true;
     Bundle.Annotations = { Ai, R12Note(TEXT("u"), TEXT(""), TEXT("user")) };
 
     auto Reply = [&](const TCHAR* Text, const TArray<FString>& Images)
     {
         FJJReviewAnnotation Input = Bundle.Annotations[0];
-        Input.Reply = Text;
+        Input.Text = Text;
+        Input.Frame = INDEX_NONE;
+        Input.EndFrame = INDEX_NONE;
         Input.Images = Images;
         return Apply(Bundle, Input, TEXT("reply"), Error);
     };
@@ -654,7 +665,7 @@ bool FJJAnimReviewR12ReplyTest::RunTest(const FString& Parameters)
     {
         const FJJReviewAnnotation& Note = Bundle.Annotations[0];
         TestEqual(FString::Printf(TEXT("%s: status"), Label), Note.Status, FString(Status));
-        TestEqual(FString::Printf(TEXT("%s: pending"), Label), JJAnimReviewNotes::IsPendingAI(Note), bPending);
+        TestEqual(FString::Printf(TEXT("%s: pending"), Label), JJAnimReviewNotes::Turn(Note) == EJJReviewTurn::User, bPending);
     };
     auto Confirm = [&]()
     {
@@ -696,17 +707,17 @@ bool FJJAnimReviewR12ReplyTest::RunTest(const FString& Parameters)
     Other.Bones = { TEXT("foot_l") };
     Other.Author.Reset();
     Other.AuthoredTake = TEXT("take_9");
-    Other.Reply = TEXT("ok");
+    Other.Text = TEXT("ok");
     TestTrue(TEXT("Reply: ") + Error, Apply(Bundle, Other, TEXT("reply"), Error));
     const FJJReviewAnnotation& Note = Bundle.Annotations[0];
     TestTrue(TEXT("Question, range, bones and origin stay"), Note.AnnotationId == TEXT("a") && Note.Text == TEXT("question")
         && Note.Frame == 500000 && Note.EndFrame == 500010 && Note.Bones == TArray<FName>{ TEXT("hand_l") } && Note.Author == TEXT("ai")
-        && Note.AuthoredTake == TEXT("take_1") && Note.AuthoredContentId == R12Content && Note.bFromPreviousVersion);
+        && Note.AuthoredTake == TEXT("take_1") && Note.AuthoredContentId == R12Content);
 
     FJJReviewAnnotation User = Bundle.Annotations[1];
-    User.Reply = TEXT("x");
+    User.Text = TEXT("x");
     TestFalse(TEXT("A user note takes no reply"), Apply(Bundle, User, TEXT("reply"), Error));
-    TestTrue(TEXT("...and is unchanged"), Bundle.Annotations[1].Reply.IsEmpty());
+    TestTrue(TEXT("...and is unchanged"), Bundle.Annotations[1].Replies.IsEmpty());
     TestFalse(TEXT("An AI note cannot be updated"), Apply(Bundle, Bundle.Annotations[0], TEXT("update"), Error));
     TestTrue(TEXT("resolve"), Apply(Bundle, Note, TEXT("resolve"), Error) && Bundle.Annotations[0].Status == TEXT("resolved"));
     TestTrue(TEXT("reopen"), Apply(Bundle, Bundle.Annotations[0], TEXT("reopen"), Error) && Bundle.Annotations[0].Status == TEXT("open"));
@@ -730,22 +741,22 @@ bool FJJAnimReviewR12MarkdownTest::RunTest(const FString& Parameters)
     FJJReviewAnnotation Pending = R12Note(TEXT("p"), TEXT("ai"), TEXT("질문 첫 줄\n둘째 줄"));
     FJJReviewAnnotation Confirmed = R12Note(TEXT("c"), TEXT("ai"), TEXT("확인한 질문"), 5, INDEX_NONE);
     Confirmed.Status = TEXT("resolved");
-    Confirmed.Reply = TEXT("좋아요");
+    Confirmed.Replies.AddDefaulted_GetRef().Text = TEXT("좋아요");
     Full.Annotations.Add(Pending);
     Full.Annotations.Add(Confirmed);
     const FString With = JJAnimReviewModel::MakeMarkdown(Full);
-    const FString Sections = R12PendingHeader + TEXT("\n- 12–20f [hand_l] AI 질문: 질문 첫 줄 둘째 줄\n")
-        + R12ConfirmedHeader + TEXT("\n- 5f [hand_l] AI 질문: 확인한 질문 → 사용자 답변: 좋아요\n");
+    const FString Sections = R12PendingHeader + TEXT("\n- #P 12–20f [hand_l]\n  - AI(take_2): 질문 첫 줄\n    둘째 줄\n")
+        + R12ConfirmedHeader + TEXT("\n- #C 5f [hand_l]\n  - 사용자: 좋아요\n");
     TestTrue(TEXT("Pending and confirmed sections:\n") + With, With.Contains(Sections));
     TestEqual(TEXT("Everything else is byte-identical to the output without AI notes"), With.Replace(*Sections, TEXT(""), ESearchCase::CaseSensitive), Without);
     TestTrue(TEXT("Sections come before warnings"), With.Find(R12PendingHeader) < With.Find(TEXT("- WARNING: base warning")));
 
     FJJReviewBundle Answers = R12Bundle(2);
     FJJReviewAnnotation Now = R12Note(TEXT("a"), TEXT("ai"), TEXT("Q"));
-    Now.Reply = TEXT("A1\r\nA2\nA3");
+    Now.Replies.AddDefaulted_GetRef().Text = TEXT("A1\r\nA2\nA3");
     FJJReviewAnnotation Old = R12Note(TEXT("b"), TEXT("ai"), TEXT("Old"));
     Old.AuthoredTake = TEXT("take_1");
-    Old.Images = { TEXT("notes/b/1.png") };
+    Old.Replies.AddDefaulted_GetRef().Images = { TEXT("notes/b/1.png") };
     FJJReviewAnnotation OldPending = R12Note(TEXT("c"), TEXT("ai"), TEXT("OldAsk"), 25, 28);
     OldPending.AuthoredTake = TEXT("take_1");
     Answers.Annotations = { Now, Old, OldPending };
@@ -754,13 +765,13 @@ bool FJJAnimReviewR12MarkdownTest::RunTest(const FString& Parameters)
     Context.LastFrames.Add(TEXT("take_2"), 20);
     const FString Markdown = JJAnimReviewModel::MakeMarkdown(Answers, FString(), Context);
     const FString Label = TEXT("[take_1에서 작성, 그때 0–30f, 지금 0–20f]");
-    TestTrue(TEXT("Answered is a current note on one line:\n") + Markdown,
-        Markdown.Contains(TEXT("## 이번 지적\n- 12–20f [hand_l] AI 질문: Q → 사용자 답변: A1")) && Markdown.Contains(TEXT("A2 A3\n")));
-    TestTrue(TEXT("Carried image answer is a previous note"), Markdown.Contains(TEXT("## 이전 지적(미해결)\n- 12–20f [hand_l] AI 질문: Old → 사용자 답변: 이미지 참고 ")
-        + Label + TEXT("\n  image (asset directory): notes/b/1.png\n")));
-    TestTrue(TEXT("Carried pending keeps the take label"), Markdown.Contains(R12PendingHeader + TEXT("\n- 25–28f [hand_l] AI 질문: OldAsk ") + Label));
+    TestTrue(TEXT("Answered is an instruction with its lines:\n") + Markdown,
+        Markdown.Contains(TEXT("## 사용자 지시 (고칠 것)\n- #A 12–20f [hand_l]\n  - AI(take_2): Q\n  - 사용자: A1\n    A2\n    A3\n")));
+    TestTrue(TEXT("Carried image answer keeps its take label and picture"), Markdown.Contains(TEXT("- #B 12–20f [hand_l] ")
+        + Label + TEXT("\n  - AI(take_1): Old\n  - 사용자: \n    image (asset directory): notes/b/1.png\n")));
+    TestTrue(TEXT("Carried pending keeps the take label"), Markdown.Contains(R12PendingHeader + TEXT("\n- #C 25–28f [hand_l] ") + Label));
     TestFalse(TEXT("No confirmed header"), Markdown.Contains(R12ConfirmedHeader));
-    TestEqual(TEXT("Each question once"), Markdown.Find(TEXT("AI 질문: Q")), Markdown.Find(TEXT("AI 질문: Q"), ESearchCase::CaseSensitive, ESearchDir::FromEnd));
+    TestEqual(TEXT("Each question once"), Markdown.Find(TEXT("): Q\n")), Markdown.Find(TEXT("): Q\n"), ESearchCase::CaseSensitive, ESearchDir::FromEnd));
 
     FJJReviewBundle Big = R12Bundle(2);
     for (int32 Index = 0; Index < 10; ++Index)
@@ -776,17 +787,17 @@ bool FJJAnimReviewR12MarkdownTest::RunTest(const FString& Parameters)
     }
     TestTrue(TEXT("Budget kept"), FTCHARToUTF8(*Cut).Length() <= 6000);
     TestTrue(TEXT("Some are shown, some omitted"), Shown > 0 && Shown < 10);
-    TestTrue(TEXT("Omitted ones are counted as other:\n") + Cut, Cut.Contains(FString::Printf(TEXT("current=0 previous=0 other=%d."), 10 - Shown)));
+    TestTrue(TEXT("Omitted ones are counted as notes:\n") + Cut, Cut.Contains(FString::Printf(TEXT("notes=%d differences=0 other=0."), 10 - Shown)));
 
     // A long answer has no length limit; the summary drops the whole line (same rule as a long user note).
     FJJReviewBundle Long = R12Bundle(2);
     FJJReviewAnnotation Essay = R12Note(TEXT("e"), TEXT("ai"), TEXT("Q"));
-    Essay.Reply = FString::ChrN(2000, TEXT('가'));
+    Essay.Replies.AddDefaulted_GetRef().Text = FString::ChrN(2000, TEXT('가'));
     Long.Annotations = { Essay };
     const FString Dropped = JJAnimReviewModel::MakeMarkdown(Long);
-    AddInfo(FString::Printf(TEXT("R12 2000-character Korean reply: in summary %d, omitted current=1 %d"),
-        Dropped.Contains(TEXT("사용자 답변")) ? 1 : 0, Dropped.Contains(TEXT("current=1")) ? 1 : 0));
-    Essay.Reply = FString::ChrN(1500, TEXT('a')) + TEXT("END");
+    AddInfo(FString::Printf(TEXT("R12 2000-character Korean reply: in summary %d, omitted notes=1 %d"),
+        Dropped.Contains(TEXT("가가가")) ? 1 : 0, Dropped.Contains(TEXT("notes=1")) ? 1 : 0));
+    Essay.Replies.Last().Text = FString::ChrN(1500, TEXT('a')) + TEXT("END");
     Long.Annotations = { Essay };
     TestTrue(TEXT("A long answer within budget is not cut"), JJAnimReviewModel::MakeMarkdown(Long).Contains(TEXT("aEND")));
     return true;
@@ -846,7 +857,7 @@ bool FJJAnimReviewR12RunTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Two saved: ") + Response.Error, Bundle.Annotations.Num(), 2);
     TestEqual(TEXT("Notes file is left alone"), R12Md5(NotesFile), NotesHash);
     const FString Summary = R12Text(Directory / Bundle.Take / TEXT("review.md"));
-    TestTrue(TEXT("Summary asks:\n") + Summary, Summary.Contains(R12PendingHeader) && Summary.Contains(TEXT("상체를 더 숙였습니다. 괜찮은지")));
+    TestTrue(TEXT("Summary asks:\n") + Summary, Summary.Contains(R12PendingHeader) && Summary.Contains(TEXT("상체를 더 숙였습니다.\n    괜찮은지")));
     TArray<FString> Ids;
     for (const auto& Note : Bundle.Annotations)
     {
@@ -903,16 +914,22 @@ bool FJJAnimReviewR12RunTest::RunTest(const FString& Parameters)
         User.Frame = User.EndFrame = 100000;
         FJJReviewAnnotation Ai = Changed.Annotations[0];
         Ai.AnnotationId = TEXT("aibeyond");
-        Ai.Reply = TEXT("reply");
+        Ai.Replies.AddDefaulted_GetRef().Text = TEXT("reply");
         Ai.Frame = Ai.EndFrame = 100000;
+        FJJReviewAnnotation Asked = Changed.Annotations[0];
+        Asked.AnnotationId = TEXT("zzaskedbeyond");
+        Asked.Frame = Asked.EndFrame = 100000;
         Changed.Annotations.Add(User);
         Changed.Annotations.Add(Ai);
+        Changed.Annotations.Add(Asked);
         TestTrue(TEXT("Saved: ") + Error, Store.Save(Changed, Pose, Error));
     }
-    Run(FString(TEXT("none")));
+    Run({});
     const FString Warnings = FString::Join(Bundle.Warnings, TEXT("\n"));
-    TestTrue(TEXT("User note is warned: ") + Warnings, Warnings.Contains(TEXT("adjust its range: userbeyond")));
-    TestFalse(TEXT("AI note is not warned"), Warnings.Contains(TEXT("aibeyond")));
+    TestTrue(TEXT("User note is warned: ") + Warnings, Warnings.Contains(TEXT("adjust its range: #USERBE")));
+    TestTrue(TEXT("An answered AI question waits for the AI, so it is warned"), Warnings.Contains(TEXT("adjust its range: #AIBEYO")));
+    TestFalse(TEXT("A question waiting for the user is not warned"), Warnings.Contains(TEXT("#ZZASKE")));
+    Run(FString(TEXT("none")));
     TestTrue(TEXT("none deletes pending only"), Bundle.Annotations.Num() == 2
         && !Bundle.Annotations.ContainsByPredicate([&](const FJJReviewAnnotation& Note) { return Note.AnnotationId == Ids[0] || Note.AnnotationId == Ids[1]; }));
 
@@ -975,23 +992,38 @@ bool FJJAnimReviewR12ImagesTest::RunTest(const FString& Parameters)
         JJAnimReviewService::ReadLatest(R12Idle, Bundle, Takes, Error);
         return Bundle.Annotations[0];
     };
+    // A reply takes the message being written, not the whole conversation.
+    auto Input = [](const FJJReviewAnnotation& Source)
+    {
+        FJJReviewAnnotation Result = Source;
+        const FJJReviewReply Message = JJAnimReviewEditing::EditableMessage(Source);
+        Result.Text = Message.Text;
+        Result.Images = Message.Images;
+        Result.Frame = Result.EndFrame = INDEX_NONE;
+        return Result;
+    };
+    auto Pictures = [](const FJJReviewAnnotation& Source)
+    {
+        return JJAnimReviewEditing::EditableMessage(Source).Images;
+    };
     FJJReviewAnnotation Note = Read();
     TestTrue(TEXT("Image-only answer saves: ") + Error, JJAnimReviewService::EditAnnotationWithImages(R12Idle, Bundle.ContentId,
-        Note, TEXT("reply"), { R12Png(FColor::Red), R12Png(FColor::Blue) }, Error));
+        Input(Note), TEXT("reply"), { R12Png(FColor::Red), R12Png(FColor::Blue) }, Error));
     Note = Read();
-    TestTrue(TEXT("Two images, answered"), Note.Images.Num() == 2 && Note.Status == TEXT("open") && !JJAnimReviewNotes::IsPendingAI(Note)
-        && IFileManager::Get().FileExists(*(Directory / Note.Images[0])));
-    TestTrue(TEXT("Summary says look at the image"), R12Text(Directory / Bundle.Take / TEXT("review.md")).Contains(TEXT("사용자 답변: 이미지 참고")));
+    TestTrue(TEXT("Two images, answered"), Pictures(Note).Num() == 2 && Note.Status == TEXT("open") && JJAnimReviewNotes::Turn(Note) != EJJReviewTurn::User
+        && IFileManager::Get().FileExists(*(Directory / Pictures(Note)[0])));
+    TestTrue(TEXT("Summary says look at the image"), R12Text(Directory / Bundle.Take / TEXT("review.md")).Contains(TEXT("image (asset directory): notes/")));
     JJAnimReviewService::EditAnnotation(R12Idle, Bundle.ContentId, Note, TEXT("resolve"), Error);
     Note = Read();
-    Note.Images.RemoveAt(1);
-    TestTrue(TEXT("Detach saves: ") + Error, JJAnimReviewService::EditAnnotation(R12Idle, Bundle.ContentId, Note, TEXT("reply"), Error));
+    FJJReviewAnnotation Detached = Input(Note);
+    Detached.Images.RemoveAt(1);
+    TestTrue(TEXT("Detach saves: ") + Error, JJAnimReviewService::EditAnnotation(R12Idle, Bundle.ContentId, Detached, TEXT("reply"), Error));
     Note = Read();
-    TestTrue(TEXT("Detach keeps confirmed"), Note.Images.Num() == 1 && Note.Status == TEXT("resolved"));
+    TestTrue(TEXT("Detach keeps confirmed"), Pictures(Note).Num() == 1 && Note.Status == TEXT("resolved"));
     TestTrue(TEXT("Image added to confirmed: ") + Error, JJAnimReviewService::EditAnnotationWithImages(R12Idle, Bundle.ContentId,
-        Note, TEXT("reply"), { R12Png(FColor::Green) }, Error));
+        Input(Note), TEXT("reply"), { R12Png(FColor::Green) }, Error));
     Note = Read();
-    TestTrue(TEXT("...reopens it"), Note.Images.Num() == 2 && Note.Status == TEXT("open"));
+    TestTrue(TEXT("...reopens it"), Pictures(Note).Num() == 2 && Note.Status == TEXT("open"));
 
     FJJReviewAnnotation User;
     User.Text = TEXT("user");
@@ -1164,14 +1196,14 @@ bool FJJAnimReviewR12TabTest::RunTest(const FString& Parameters)
     TArray<FString> Rows;
     for (const FString& Label : R12ButtonLabels(Tab))
     {
-        if (Label.Contains(TEXT("f [")))
+        if (Label.Contains(TEXT("#")) && Label.Contains(TEXT(" · ")))
         {
             Rows.Add(Label);
         }
     }
     TestTrue(TEXT("Pending rows first, user row last: ") + FString::Join(Rows, TEXT(" | ")), Rows.Num() == 4
-        && Rows[0].StartsWith(TEXT("[AI 확인 요청] ")) && Rows[0].Contains(A) && Rows[1].Contains(B) && Rows[2].Contains(C)
-        && Rows[3].Contains(TEXT("사용자 주석")) && Rows[3].Contains(TEXT("[open]")));
+        && Rows[0].Contains(TEXT("확인해 주세요")) && Rows[0].Contains(A) && Rows[1].Contains(B) && Rows[2].Contains(C)
+        && Rows[3].Contains(TEXT("사용자 주석")) && Rows[3].Contains(TEXT("AI가 고칠 차례")));
     Count();
     TestEqual(TEXT("Saved order is unchanged"), Bundle.Annotations[0].Text, FString(TEXT("사용자 주석")));
 
@@ -1179,55 +1211,58 @@ bool FJJAnimReviewR12TabTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("OK button"), R12Click(Tab, TEXT("괜찮음")));
     TestEqual(TEXT("The first request is confirmed"), Disk(A).Status, FString(TEXT("resolved")));
     TestEqual(TEXT("Count follows"), R12CountLine(Tab), FString(TEXT("AI 확인 요청 2개")));
-    TestTrue(TEXT("Confirmed prefix"), R12Shows(Tab, TEXT("[확인됨] ")));
+    TestTrue(TEXT("Confirmed is folded away"), R12Shows(Tab, TEXT("끝난 대화 1개")));
 
     // Answer.
     TestTrue(TEXT("Select B"), R12Click(Tab, B, true));
     TestTrue(TEXT("The input holds the reply, not the question"), Get().IsEmpty());
-    TestTrue(TEXT("Guidance"), R12Shows(Tab, TEXT("AI가 남긴 확인 요청입니다")));
-    TestTrue(TEXT("Button says save answer"), R12HasButton(Tab, TEXT("답변 저장")) && !R12HasButton(Tab, TEXT("선택 주석 수정")));
+    TestTrue(TEXT("Guidance"), R12Shows(Tab, TEXT("답변을 적어 저장하세요")));
+    TestTrue(TEXT("Button says save answer"), R12HasButton(Tab, TEXT("답변 저장")) && !R12HasButton(Tab, TEXT("글 수정")));
     Set(TEXT("조금 빠르게\n다시 해 주세요"));
     R12Click(Tab, TEXT("답변 저장"));
     FJJReviewAnnotation Note = Disk(B);
-    TestTrue(TEXT("Answer saved, question kept"), Note.Reply == TEXT("조금 빠르게\n다시 해 주세요") && Note.Status == TEXT("open") && Note.Frame == 1 && Note.Author == TEXT("ai"));
+    TestTrue(TEXT("Answer saved, question kept"), JJAnimReviewEditing::EditableMessage(Note).Text == TEXT("조금 빠르게\n다시 해 주세요") && Note.Status == TEXT("open") && Note.Frame == 1 && Note.Author == TEXT("ai"));
     TestEqual(TEXT("The text stays"), Get(), FString(TEXT("조금 빠르게\n다시 해 주세요")));
-    TestTrue(TEXT("Answered row"), R12Shows(Tab, TEXT("[답변함] ")) && R12Shows(Tab, TEXT("답변: 조금 빠르게")));
+    TestTrue(TEXT("Answered row"), R12Shows(Tab, TEXT("AI가 고칠 차례")) && R12Shows(Tab, TEXT("나(take_1): 조금 빠르게")));
     TestEqual(TEXT("Count after answer"), R12CountLine(Tab), FString(TEXT("AI 확인 요청 1개")));
 
     // Confirmed: saving unchanged text keeps it confirmed, changed text reopens.
     TestTrue(TEXT("Resolve the answered one"), R12ClickState(Tab, B));
     TestEqual(TEXT("Confirmed with answer"), Disk(B).Status, FString(TEXT("resolved")));
     R12Click(Tab, A, true);
-    R12Click(Tab, B, true);
-    TestTrue(TEXT("Confirmed guidance"), R12Shows(Tab, TEXT("이미 확인한 요청입니다")));
-    R12Click(Tab, TEXT("답변 저장"));
+    R12Click(Tab, TEXT("조금 빠르게"), true);
+    R12Click(Tab, TEXT("글 수정"));
     TestEqual(TEXT("Unchanged multi-line answer keeps confirmed"), Disk(B).Status, FString(TEXT("resolved")));
     Set(TEXT("역시 고쳐 주세요"));
-    R12Click(Tab, TEXT("답변 저장"));
-    TestTrue(TEXT("A new answer reopens"), Disk(B).Status == TEXT("open") && Disk(B).Reply == TEXT("역시 고쳐 주세요"));
+    R12Click(Tab, TEXT("글 수정"));
+    TestTrue(TEXT("A new answer reopens"), Disk(B).Status == TEXT("open") && JJAnimReviewEditing::EditableMessage(Disk(B)).Text == TEXT("역시 고쳐 주세요"));
 
     // Adding while an AI note is selected makes a new user note.
     const FJJReviewAnnotation BeforeAdd = Disk(B);
     Set(TEXT("새 사용자 주석"));
     R12Click(Tab, TEXT("현재 위치에 추가"));
     Note = Disk(TEXT("새 사용자 주석"));
-    TestTrue(TEXT("A new user note"), Count() == 5 && Note.Author.IsEmpty() && Note.Reply.IsEmpty() && !Note.AnnotationId.IsEmpty() && Note.AnnotationId != BeforeAdd.AnnotationId);
+    TestTrue(TEXT("A new user note"), Count() == 5 && Note.Author.IsEmpty() && Note.Replies.IsEmpty() && !Note.AnnotationId.IsEmpty() && Note.AnnotationId != BeforeAdd.AnnotationId);
     Note = Disk(B);
-    TestTrue(TEXT("The AI note is untouched"), Note.Reply == BeforeAdd.Reply && Note.Status == BeforeAdd.Status && Note.Text == B);
+    TestTrue(TEXT("The AI note is untouched"), JJAnimReviewEditing::EditableMessage(Note).Text == JJAnimReviewEditing::EditableMessage(BeforeAdd).Text && Note.Status == BeforeAdd.Status && Note.Text == B);
 
     // Detach on an AI note.
-    TestTrue(TEXT("Attach: ") + Error, JJAnimReviewService::EditAnnotationWithImages(R12Idle, Bundle.ContentId, Note, TEXT("reply"),
+    FJJReviewAnnotation Attach = Note;
+    Attach.Text = JJAnimReviewEditing::EditableMessage(Note).Text;
+    Attach.Images.Reset();
+    Attach.Frame = Attach.EndFrame = INDEX_NONE;
+    TestTrue(TEXT("Attach: ") + Error, JJAnimReviewService::EditAnnotationWithImages(R12Idle, Bundle.ContentId, Attach, TEXT("reply"),
         { R12Png(FColor::Red), R12Png(FColor::Blue) }, Error));
     R12Click(Tab, TEXT("새로고침"));
-    R12Click(Tab, B, true);
+    R12Click(Tab, TEXT("역시 고쳐"), true);
     Set(TEXT("쓰던 답변"));
     TestTrue(TEXT("Detach"), R12Click(Tab, TEXT("첨부 해제")));
     Note = Disk(B);
-    TestTrue(TEXT("One image gone, stored reply kept"), Note.Images.Num() == 1 && Note.Reply == BeforeAdd.Reply && Note.Status == TEXT("open"));
+    TestTrue(TEXT("One image gone, stored reply kept"), JJAnimReviewEditing::EditableMessage(Note).Images.Num() == 1 && JJAnimReviewEditing::EditableMessage(Note).Text == JJAnimReviewEditing::EditableMessage(BeforeAdd).Text && Note.Status == TEXT("open"));
     TestEqual(TEXT("Draft kept"), Get(), FString(TEXT("쓰던 답변")));
-    TestTrue(TEXT("Still selected"), R12HasButton(Tab, TEXT("답변 저장")));
-    R12Click(Tab, TEXT("답변 저장"));
-    TestTrue(TEXT("Draft saved with the remaining image"), Disk(B).Reply == TEXT("쓰던 답변") && Disk(B).Images.Num() == 1);
+    TestTrue(TEXT("Still selected"), R12HasButton(Tab, TEXT("글 수정")));
+    R12Click(Tab, TEXT("글 수정"));
+    TestTrue(TEXT("Draft saved with the remaining image"), JJAnimReviewEditing::EditableMessage(Disk(B)).Text == TEXT("쓰던 답변") && JJAnimReviewEditing::EditableMessage(Disk(B)).Images.Num() == 1);
 
     // Pictures with pending, answered, confirmed and user notes together.
     Look(TEXT("mixed"), FVector2D(460, 400));
@@ -1240,10 +1275,10 @@ bool FJJAnimReviewR12TabTest::RunTest(const FString& Parameters)
     R12Click(Tab, TEXT("새로고침"));
     TestTrue(TEXT("C is gone"), Disk(C).AnnotationId.IsEmpty() && !R12Shows(Tab, C));
     TestEqual(TEXT("The draft stays"), Get(), FString(TEXT("아직 쓰는 중")));
-    TestTrue(TEXT("Only the selection is released"), R12HasButton(Tab, TEXT("선택 주석 수정")) && !R12HasButton(Tab, TEXT("답변 저장")));
+    TestTrue(TEXT("Only the selection is released"), R12HasButton(Tab, TEXT("글 수정")) && !R12HasButton(Tab, TEXT("답변 저장")));
     TestTrue(TEXT("No count line when nothing waits"), R12CountLine(Tab).IsEmpty());
     const FString Before = R12Text(Directory / Bundle.Take / TEXT("review.json"));
-    R12Click(Tab, TEXT("선택 주석 수정"));
+    R12Click(Tab, TEXT("글 수정"));
     TestEqual(TEXT("Nothing is written without a selection"), R12Text(Directory / Bundle.Take / TEXT("review.json")), Before);
     return true;
 }

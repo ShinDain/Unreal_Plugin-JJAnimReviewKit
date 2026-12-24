@@ -13,14 +13,6 @@ struct FJJReviewJoint
     FIntVector Motion = FIntVector::ZeroValue; // 0 free, 1 limited, 2 locked
 };
 
-struct FJJReviewSocket
-{
-    FName Socket;
-    FName Parent;
-    FName Target;
-    FTransform Local = FTransform::Identity;
-};
-
 struct FJJReviewLimb
 {
     FName Upper;
@@ -56,7 +48,6 @@ struct FJJReviewCheckContext
     bool bLooping = false;
     TArray<FJJReviewSkippedCheck> SkipChecks;
     TArray<FJJReviewJoint> Joints;
-    TArray<FJJReviewSocket> Sockets;
     TArray<FString> Warnings;
     TArray<FJJReviewLimb> Limbs;
     TArray<FJJReviewBodyPair> BodyPairs;
@@ -68,6 +59,14 @@ struct FJJReviewCheckContext
 
 namespace JJAnimReviewChecks
 {
+    inline constexpr const TCHAR* LimbBones[][3] =
+    {
+        { TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l") },
+        { TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r") },
+        { TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l") },
+        { TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r") }
+    };
+
     using FSegmentDistance = double (*)(const FVector&, const FVector&, const FVector&, const FVector&);
 
     double BendDegrees(const FVector& U, const FVector& V);

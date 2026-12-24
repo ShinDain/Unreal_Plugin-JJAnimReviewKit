@@ -826,11 +826,6 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
             Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("Loop check disabled for this clip"));
             continue;
         }
-        if (Key == TEXT("socket_drift") && Profile.SocketBonePairs.IsEmpty())
-        {
-            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("No configured socket pairs"));
-            continue;
-        }
         const bool bNeedsTwoSamples = Key != TEXT("joint_range") && !bBodySpeed && !bArmStill;
         if (!FMath::IsFinite(Limit) || Limit < 0 || (Count < 2 && bNeedsTwoSamples))
         {
@@ -921,34 +916,6 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
                 }
                 Report(Pose.BoneNames[B], 0, Pose.Samples.Last().SourceFrame,
                     Angle(A.GetRotation(), Z.GetRotation()), TEXT("deg"));
-            }
-        }
-        else if (Key == TEXT("socket_drift"))
-        {
-            if (Context.Sockets.Num() != Profile.SocketBonePairs.Num())
-            {
-                Warn(TEXT("Some socket/bone bindings could not be resolved"));
-            }
-            for (const FJJReviewSocket& Socket : Context.Sockets)
-            {
-                const int32 P = Pose.BoneNames.IndexOfByKey(Socket.Parent);
-                const int32 B = Pose.BoneNames.IndexOfByKey(Socket.Target);
-                if (P == INDEX_NONE || B == INDEX_NONE)
-                {
-                    Warn(TEXT("Socket binding references missing bone"));
-                    continue;
-                }
-                double Baseline = 0;
-                for (int32 I = 0; I < Count; ++I)
-                {
-                    const auto& S = Pose.Samples[I];
-                    const double Distance = FVector::Distance((Socket.Local * Bone(S, P)).GetTranslation(), Bone(S, B).GetTranslation());
-                    if (I == 0)
-                    {
-                        Baseline = Distance;
-                    }
-                    Report(Socket.Socket, S.SourceFrame, S.SourceFrame, FMath::Abs(Distance - Baseline), TEXT("cm"));
-                }
             }
         }
         else if (Key == TEXT("limb_direction") || Key == TEXT("limb_flip"))

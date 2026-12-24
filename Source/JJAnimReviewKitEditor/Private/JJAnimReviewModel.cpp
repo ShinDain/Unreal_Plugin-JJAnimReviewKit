@@ -1,4 +1,5 @@
 #include "JJAnimReviewModel.h"
+#include "JJAnimReviewComparison.h"
 #include "JJAnimReviewWeapons.h"
 #include "JJAnimReviewTargets.h"
 #include "JJAnimReviewNotes.h"
@@ -23,6 +24,212 @@ namespace JJAnimReviewModelPrivate
 
         Clip.SetStringField(TEXT("jointStandard"), TEXT("auto"));
         Clip.SetNumberField(TEXT("schemaVersion"), 2);
+        return true;
+    }
+
+    bool UpgradePoseInstructions(FJsonObject& Note, const FString& Text, FString& Message)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+        if (!Note.TryGetArrayField(TEXT("poseInstructions"), Entries))
+        {
+            return false;
+        }
+
+        FString Tail;
+        JJAnimReviewNotes::SplitPoseInstruction(Text, Message, Tail);
+        TArray<FString> Lines;
+        Tail.ParseIntoArrayLines(Lines);
+        const FRegexPattern Pattern(TEXT("^(.+) parent-space delta: move\\(([+-][0-9.]+),([+-][0-9.]+),([+-][0-9.]+)\\)cm; rotate axis\\(([+-][0-9.]+),([+-][0-9.]+),([+-][0-9.]+)\\) ([0-9.]+)deg;$"));
+        bool bReadTail = !Entries->IsEmpty() && Lines.Num() == Entries->Num() + 1;
+        TArray<FJJReviewVector> Moves;
+        TArray<FJJReviewVector> Axes;
+        TArray<double> Degrees;
+
+        for (int32 Index = 0; Index < Entries->Num(); ++Index)
+        {
+            const auto& Entry = (*Entries)[Index];
+            if (Entry->Type != EJson::Object)
+            {
+                return false;
+            }
+            auto Value = Entry->AsObject();
+            FString Bone;
+            double OldDegrees = 0.0;
+            if (Value->HasField(TEXT("moveCm")) || Value->HasField(TEXT("rotationAxis"))
+                || !Value->HasTypedField<EJson::Number>(TEXT("translationCm"))
+                || !Value->TryGetStringField(TEXT("bone"), Bone)
+                || !Value->TryGetNumberField(TEXT("rotationDegrees"), OldDegrees))
+            {
+                return false;
+            }
+            if (bReadTail)
+            {
+                FRegexMatcher Matcher(Pattern, Lines[Index + 1]);
+                if (Matcher.FindNext() && Matcher.GetCaptureGroup(1) == Bone)
+                {
+                    double Values[7];
+                    for (int32 Component = 0; Component < 7; ++Component)
+                    {
+                        const FString Number = Matcher.GetCaptureGroup(Component + 2);
+                        bReadTail &= LexTryParseString(Values[Component], *Number) && FMath::IsFinite(Values[Component]);
+                    }
+                    if (bReadTail)
+                    {
+                        Moves.Add({ Values[0], Values[1], Values[2] });
+                        Axes.Add({ Values[3], Values[4], Values[5] });
+                        Degrees.Add(Values[6]);
+                    }
+                }
+                else
+                {
+                    bReadTail = false;
+                }
+            }
+        }
+
+        for (int32 Index = 0; Index < Entries->Num(); ++Index)
+        {
+            auto Value = (*Entries)[Index]->AsObject();
+            const FJJReviewVector Move = bReadTail ? Moves[Index] : FJJReviewVector();
+            const FJJReviewVector Axis = bReadTail ? Axes[Index] : FJJReviewVector();
+            Value->RemoveField(TEXT("translationCm"));
+            Value->SetObjectField(TEXT("moveCm"), FJsonObjectConverter::UStructToJsonObject(Move));
+            Value->SetObjectField(TEXT("rotationAxis"), FJsonObjectConverter::UStructToJsonObject(Axis));
+            if (bReadTail)
+            {
+                Value->SetNumberField(TEXT("rotationDegrees"), Degrees[Index]);
+            }
+        }
+        if (!bReadTail)
+        {
+            Message = Text;
+        }
+        return true;
+    }
+
+    bool UpgradeBundleV5(FJsonObject& Object, FString& Error)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Annotations = nullptr;
+        const TArray<TSharedPtr<FJsonValue>>* Differences = nullptr;
+        const TSharedPtr<FJsonObject>* Profile = nullptr;
+        const TSharedPtr<FJsonObject>* Settings = nullptr;
+        if (!Object.TryGetArrayField(TEXT("annotations"), Annotations)
+            || !Object.TryGetArrayField(TEXT("takeDifferences"), Differences)
+            || !Object.HasTypedField<EJson::Array>(TEXT("poseDifferences"))
+            || !Object.TryGetObjectField(TEXT("profileSettings"), Profile)
+            || !(*Profile)->TryGetObjectField(TEXT("checks"), Settings))
+        {
+            Error = TEXT("Invalid v5 bundle fields");
+            return false;
+        }
+        for (const auto& Entry : *Differences)
+        {
+            if (Entry->Type != EJson::Object || Entry->AsObject()->HasField(TEXT("part"))
+                || Entry->AsObject()->HasField(TEXT("frame")) || Entry->AsObject()->HasField(TEXT("moveCm"))
+                || Entry->AsObject()->HasField(TEXT("rotationDegrees")))
+            {
+                Error = TEXT("Invalid v5 take difference or unexpected v6 fields");
+                return false;
+            }
+        }
+
+        for (const auto& Entry : *Annotations)
+        {
+            if (Entry->Type != EJson::Object)
+            {
+                Error = TEXT("Invalid v5 annotation");
+                return false;
+            }
+            FJsonObject& Note = *Entry->AsObject();
+            FString Author;
+            FString Reply;
+            FString Direction;
+            FString Amount;
+            FString Text;
+            FString Message;
+            double Frame = 0.0;
+            double EndFrame = 0.0;
+            const TArray<TSharedPtr<FJsonValue>>* Images = nullptr;
+            if (Note.HasField(TEXT("replies")) || Note.HasField(TEXT("poseResults"))
+                || !Note.TryGetStringField(TEXT("author"), Author)
+                || !Note.TryGetStringField(TEXT("reply"), Reply)
+                || !Note.TryGetStringField(TEXT("direction"), Direction)
+                || !Note.TryGetStringField(TEXT("amount"), Amount)
+                || !Note.TryGetStringField(TEXT("text"), Text)
+                || !Note.TryGetNumberField(TEXT("frame"), Frame)
+                || !Note.TryGetNumberField(TEXT("endFrame"), EndFrame)
+                || !Note.TryGetArrayField(TEXT("images"), Images)
+                || !Note.HasTypedField<EJson::Boolean>(TEXT("bFromPreviousVersion"))
+                || !UpgradePoseInstructions(Note, Text, Message))
+            {
+                Error = TEXT("Invalid v5 annotation fields or unexpected v6 fields");
+                return false;
+            }
+
+            TArray<TSharedPtr<FJsonValue>> Replies;
+            if (!Reply.IsEmpty() || (Author == TEXT("ai") && !Images->IsEmpty()))
+            {
+                auto User = MakeShared<FJsonObject>();
+                User->SetStringField(TEXT("author"), TEXT(""));
+                User->SetStringField(TEXT("take"), TEXT(""));
+                User->SetNumberField(TEXT("frame"), -1);
+                User->SetNumberField(TEXT("endFrame"), -1);
+                User->SetStringField(TEXT("text"), Reply);
+                User->SetArrayField(TEXT("images"), *Images);
+                Replies.Add(MakeShared<FJsonValueObject>(User));
+                Note.SetArrayField(TEXT("images"), {});
+            }
+
+            if (!Direction.IsEmpty() || Amount == TEXT("much"))
+            {
+                FString Detail = Direction.IsEmpty() ? FString() : TEXT("방향 ") + Direction;
+                if (!Amount.IsEmpty())
+                {
+                    Detail += (Detail.IsEmpty() ? TEXT("") : TEXT(", ")) + Amount;
+                }
+                Message += TEXT(" (") + Detail + TEXT(")");
+            }
+
+            Note.SetStringField(TEXT("text"), Message);
+            Note.SetNumberField(TEXT("endFrame"), EndFrame == -1 ? Frame : EndFrame);
+            Note.SetArrayField(TEXT("replies"), Replies);
+            Note.SetArrayField(TEXT("poseResults"), {});
+            for (const TCHAR* Field : { TEXT("reply"), TEXT("direction"), TEXT("amount"), TEXT("bFromPreviousVersion") })
+            {
+                Note.RemoveField(Field);
+            }
+        }
+
+        Object.SetArrayField(TEXT("takeDifferences"), {});
+        Object.RemoveField(TEXT("poseDifferences"));
+        (*Profile)->RemoveField(TEXT("socketBonePairs"));
+        (*Settings)->RemoveField(TEXT("socket_drift"));
+        Object.SetNumberField(TEXT("schemaVersion"), 6);
+        return true;
+    }
+
+    bool ValidateMessage(const FString& Author, int32 Frame, int32 EndFrame, const TArray<FString>& Images,
+        FString& Error)
+    {
+        const bool bAI = Author.Equals(TEXT("ai"), ESearchCase::CaseSensitive);
+        if ((!Author.IsEmpty() && !bAI) || (bAI && !Images.IsEmpty()))
+        {
+            Error = TEXT("Invalid annotation message author or AI attachment.");
+            return false;
+        }
+        if (!(Frame == -1 && EndFrame == -1) && (Frame < 0 || EndFrame < Frame))
+        {
+            Error = TEXT("Invalid annotation message frame range.");
+            return false;
+        }
+        for (const FString& Image : Images)
+        {
+            if (!JJAnimReviewNotes::IsSafeImagePath(Image))
+            {
+                Error = TEXT("Invalid annotation image path.");
+                return false;
+            }
+        }
         return true;
     }
 
@@ -230,33 +437,26 @@ namespace JJAnimReviewModelPrivate
         {
             return NAME_None;
         }
-        const FString Bone = Finding.Bone.ToString();
-        for (const TCHAR* Prefix : { TEXT("head"), TEXT("neck"), TEXT("spine"), TEXT("pelvis") })
+        const FName Part = JJAnimReviewComparison::Part(Finding.Bone);
+        if (Part == TEXT("머리") || Part == TEXT("몸통"))
         {
-            if (Bone.StartsWith(Prefix))
-            {
-                return TEXT("torso");
-            }
+            return TEXT("torso");
         }
-        const bool bLeft = Bone.EndsWith(TEXT("_l"));
-        if (!bLeft && !Bone.EndsWith(TEXT("_r")))
+        if (Part == TEXT("왼손가락") || Part == TEXT("왼팔"))
         {
-            return NAME_None;
+            return TEXT("arm_l");
         }
-        for (const TCHAR* Prefix : { TEXT("clavicle"), TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand"),
-            TEXT("thumb"), TEXT("index"), TEXT("middle"), TEXT("ring"), TEXT("pinky") })
+        if (Part == TEXT("오른손가락") || Part == TEXT("오른팔"))
         {
-            if (Bone.StartsWith(Prefix))
-            {
-                return bLeft ? FName(TEXT("arm_l")) : FName(TEXT("arm_r"));
-            }
+            return TEXT("arm_r");
         }
-        for (const TCHAR* Prefix : { TEXT("thigh"), TEXT("calf"), TEXT("foot"), TEXT("ball") })
+        if (Part == TEXT("왼다리"))
         {
-            if (Bone.StartsWith(Prefix))
-            {
-                return bLeft ? FName(TEXT("leg_l")) : FName(TEXT("leg_r"));
-            }
+            return TEXT("leg_l");
+        }
+        if (Part == TEXT("오른다리"))
+        {
+            return TEXT("leg_r");
         }
         return NAME_None;
     }
@@ -333,7 +533,7 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     const bool bClip = Type == FJJReviewClipInfo::StaticStruct();
     const bool bBrief = Type == FJJReviewBrief::StaticStruct();
     const bool bDrafts = Type == FJJReviewDrafts::StaticStruct();
-    const int32 ExpectedVersion = bBundle ? 5 : (bBrief || bDrafts ? 1 : 2);
+    const int32 ExpectedVersion = bBundle ? 6 : (bBrief || bDrafts ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
     {
@@ -395,6 +595,10 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
         Object->SetNumberField(TEXT("schemaVersion"), 2);
         return true;
     }
+    if (bBundle && Version->AsNumber() == 5)
+    {
+        return JJAnimReviewModelPrivate::UpgradeBundleV5(*Object, Error);
+    }
     if (bBundle && Version->AsNumber() == 4)
     {
         const TSharedPtr<FJsonObject>* Profile = nullptr;
@@ -413,7 +617,7 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
 
         (*Profile)->SetStringField(TEXT("jointStandard"), TEXT("none"));
         Object->SetNumberField(TEXT("schemaVersion"), 5);
-        return true;
+        return PrepareJson(Object, Type, Error);
     }
     if (bBundle && Version->AsNumber() == 3)
     {
@@ -777,7 +981,7 @@ bool JJAnimReviewModel::ComputeContentId(const FJJReviewPoseData& Pose, FString&
 
 bool JJAnimReviewModel::ValidateBundle(const FJJReviewBundle& Bundle, FString& Error)
 {
-    if (Bundle.SchemaVersion != 5 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
+    if (Bundle.SchemaVersion != 6 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
         || Bundle.Take != FString::Printf(TEXT("take_%d"), Bundle.TakeNumber)
         || (!Bundle.ContentId.StartsWith(TEXT("pose_md5_v1:"))
             && !Bundle.ContentId.StartsWith(TEXT("pose_md5_v2:"))))
@@ -802,21 +1006,20 @@ bool JJAnimReviewModel::ValidateBundle(const FJJReviewBundle& Bundle, FString& E
             return false;
         }
         Ids.Add(Annotation.AnnotationId);
-        if ((!Annotation.Author.IsEmpty() && !Annotation.Author.Equals(TEXT("ai"), ESearchCase::CaseSensitive))
-            || (Annotation.Author.IsEmpty() && !Annotation.Reply.IsEmpty()))
-        {
-            Error = TEXT("Invalid annotation author/reply: ") + Annotation.AnnotationId;
-            return false;
-        }
-        if (!JJAnimReviewNotes::ValidateRange(Annotation, MAX_int32, Error))
+        if (!JJAnimReviewModelPrivate::ValidateMessage(Annotation.Author, Annotation.Frame, Annotation.EndFrame,
+            Annotation.Images, Error))
         {
             return false;
         }
-        for (const FString& Image : Annotation.Images)
+        for (const FJJReviewReply& Reply : Annotation.Replies)
         {
-            if (!JJAnimReviewNotes::IsSafeImagePath(Image))
+            if (Reply.Text.IsEmpty() && Reply.Images.IsEmpty())
             {
-                Error = TEXT("Invalid annotation image path.");
+                Error = TEXT("An annotation reply requires text or an image.");
+                return false;
+            }
+            if (!JJAnimReviewModelPrivate::ValidateMessage(Reply.Author, Reply.Frame, Reply.EndFrame, Reply.Images, Error))
+            {
                 return false;
             }
         }
@@ -845,16 +1048,13 @@ void JJAnimReviewModel::SelectTake(FJJReviewBundle& NewBundle, const FJJReviewBu
     {
         NewBundle.Annotations = Latest->Annotations;
         NewBundle.Images = Latest->Images;
-        NewBundle.PoseDifferences = Latest->PoseDifferences;
         return;
     }
     for (const FJJReviewAnnotation& Annotation : Latest->Annotations)
     {
         if (Annotation.Status == TEXT("open"))
         {
-            FJJReviewAnnotation Carried = Annotation;
-            Carried.bFromPreviousVersion = true;
-            NewBundle.Annotations.Add(MoveTemp(Carried));
+            NewBundle.Annotations.Add(Annotation);
         }
     }
 }
@@ -1018,7 +1218,7 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     constexpr int32 FooterReserve = 240;
     enum ESection
     {
-        Failures, Warnings, Current, Previous, Other, SectionCount
+        Failures, Warnings, Notes, Differences, Other, SectionCount
     };
     FString Output;
     FString PendingHeader;
@@ -1196,10 +1396,6 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     TArray<FJJReviewCheckResult> GeneralWarnings;
     for (const FJJReviewCheckResult& Check : Bundle.Checks)
     {
-        if (Check.Check == TEXT("take_difference"))
-        {
-            continue;
-        }
         Passed += Check.Status == TEXT("passed") ? 1 : 0;
         if (Check.Status == TEXT("skipped"))
         {
@@ -1239,6 +1435,79 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
         PassedSummary += FString::Printf(TEXT("; skipped: %d (%s)"), Skipped, *FString::Join(SkippedNames, TEXT(", ")));
     }
     Add(PassedSummary);
+
+    auto AddConversations = [&](const TCHAR* Header, EJJReviewTurn Turn, bool bLastAI)
+    {
+        Section = Notes;
+        PendingHeader = Header;
+        for (const FJJReviewAnnotation& Annotation : Bundle.Annotations)
+        {
+            if (JJAnimReviewNotes::Turn(Annotation) != Turn
+                || (Turn == EJJReviewTurn::Done && JJAnimReviewNotes::LastIsAI(Annotation) != bLastAI))
+            {
+                continue;
+            }
+
+            FString Line = TEXT("- ") + JJAnimReviewNotes::Number(Annotation, Bundle.Annotations)
+                + TEXT(" ") + JJAnimReviewNotes::AnnotationLine(Annotation, 0);
+            const int32 Count = JJAnimReviewNotes::InstructionCount(Annotation);
+            if (Count > 1)
+            {
+                Line += FString::Printf(TEXT(" 지시 %d번째"), Count);
+            }
+            if (Annotation.AuthoredTake != Bundle.Take)
+            {
+                Line += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Annotation, Bundle.Take, Context.LastFrames);
+            }
+
+            auto AddMessage = [&](const FJJReviewReply& Message)
+            {
+                Line += Message.Author == TEXT("ai") ? TEXT("\n  - AI") : TEXT("\n  - 사용자");
+                if (!Message.Take.IsEmpty())
+                {
+                    Line += TEXT("(") + Message.Take + TEXT(")");
+                }
+                Line += TEXT(": ") + Message.Text.Replace(TEXT("\r\n"), TEXT("\n")).Replace(TEXT("\n"), TEXT("\n    "));
+                for (const FString& Image : Message.Images)
+                {
+                    Line += TEXT("\n    image (asset directory): ") + Image;
+                }
+            };
+
+            const FString Pose = JJAnimReviewNotes::PoseText(Annotation, Bundle.ProfileSettings.ForwardYawOffset);
+            if (Turn == EJJReviewTurn::Done)
+            {
+                AddMessage(JJAnimReviewNotes::LastMessage(Annotation));
+            }
+            else
+            {
+                int32 LastAI = INDEX_NONE;
+                for (int32 Index = Annotation.Replies.Num() - 1; Index >= 0; --Index)
+                {
+                    if (Annotation.Replies[Index].Author == TEXT("ai"))
+                    {
+                        LastAI = Index;
+                        break;
+                    }
+                }
+                if (Annotation.Author.IsEmpty() || LastAI == INDEX_NONE)
+                {
+                    AddMessage(JJAnimReviewNotes::FirstMessage(Annotation));
+                    Line += Pose;
+                }
+                for (int32 Index = 0; Index < Annotation.Replies.Num(); ++Index)
+                {
+                    if (Annotation.Replies[Index].Author.IsEmpty() || Index == LastAI)
+                    {
+                        AddMessage(Annotation.Replies[Index]);
+                    }
+                }
+            }
+            Add(Line);
+        }
+        PendingHeader.Reset();
+    };
+    AddConversations(TEXT("## 사용자 지시 (고칠 것)\n"), EJJReviewTurn::AI, false);
 
     Active.StableSort([](const FJJReviewFinding& A, const FJJReviewFinding& B)
     {
@@ -1331,81 +1600,10 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     }
     PendingHeader.Reset();
 
-    const bool PreviousStates[] =
-    {
-        false, true
-    };
-    for (bool bPrevious : PreviousStates)
-    {
-        Section = bPrevious ? Previous : Current;
-        PendingHeader = bPrevious ? TEXT("## 이전 지적(미해결)\n") : TEXT("## 이번 지적\n");
-        for (const FJJReviewAnnotation& Annotation : Bundle.Annotations)
-        {
-            const bool bOld = Annotation.AuthoredContentId != Bundle.ContentId || Annotation.AuthoredTake != Bundle.Take;
-            if (Annotation.Status != TEXT("open") || bOld != bPrevious || JJAnimReviewNotes::IsPendingAI(Annotation))
-            {
-                continue;
-            }
-            FString Note = TEXT("- ") + JJAnimReviewNotes::AnnotationLine(Annotation, MAX_int32);
-            if (bOld)
-            {
-                Note += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Annotation, Bundle.Take, Context.LastFrames);
-            }
-            for (const FString& Image : Annotation.Images)
-            {
-                Note += TEXT("\n  image (asset directory): ") + Image;
-            }
-            if (!Annotation.PoseInstructions.IsEmpty())
-            {
-                auto Instructions = Annotation.PoseInstructions;
-                Instructions.StableSort([](const FJJReviewPoseDifference& A, const FJJReviewPoseDifference& B)
-                {
-                    return A.RotationDegrees > B.RotationDegrees;
-                });
-                TArray<FString> Items;
-                for (int32 Index = 0; Index < FMath::Min(5, Instructions.Num()); ++Index)
-                {
-                    const auto& Instruction = Instructions[Index];
-                    Items.Add(FString::Printf(TEXT("%s %.1fdeg %.1fcm"),
-                        *OneLine(Instruction.Bone.ToString(), 40), Instruction.RotationDegrees, Instruction.TranslationCm));
-                }
-                Note += TEXT("\n  포즈 지시(의도 참고용, 수치를 그대로 따르지 않는다): ") + FString::Join(Items, TEXT(", "));
-                if (Instructions.Num() > 5)
-                {
-                    Note += FString::Printf(TEXT(" 외 %d개"), Instructions.Num() - 5);
-                }
-            }
-            Add(Note);
-        }
-        PendingHeader.Reset();
-    }
-
+    AddConversations(TEXT("## 답을 기다리는 중 (고치지 않는다)\n"), EJJReviewTurn::User, true);
+    AddConversations(TEXT("## 승인됨 (바꾸지 않는다)\n"), EJJReviewTurn::Done, true);
+    AddConversations(TEXT("## 끝난 지시 (다시 반영하지 않는다)\n"), EJJReviewTurn::Done, false);
     Section = Other;
-    for (bool bPending : {true, false})
-    {
-        PendingHeader = bPending ? TEXT("## 사용자 확인 대기 (답을 기다리는 중, 고치지 않는다)\n")
-            : TEXT("## 사용자가 확인함\n");
-        for (const FJJReviewAnnotation& Annotation : Bundle.Annotations)
-        {
-            const bool bMatches = bPending ? JJAnimReviewNotes::IsPendingAI(Annotation)
-                : Annotation.Author == TEXT("ai") && Annotation.Status == TEXT("resolved");
-            if (!bMatches)
-            {
-                continue;
-            }
-            FString Note = TEXT("- ") + JJAnimReviewNotes::AnnotationLine(Annotation, MAX_int32);
-            if (Annotation.AuthoredContentId != Bundle.ContentId || Annotation.AuthoredTake != Bundle.Take)
-            {
-                Note += TEXT(" ") + JJAnimReviewNotes::AuthoredTakeLabel(Annotation, Bundle.Take, Context.LastFrames);
-            }
-            for (const FString& Image : Annotation.Images)
-            {
-                Note += TEXT("\n  image (asset directory): ") + Image;
-            }
-            Add(Note);
-        }
-        PendingHeader.Reset();
-    }
     if (InSource > 0)
     {
         Add(FString::Printf(TEXT("원본에도 있음: %d (%s)"), InSource, *CountByCheck(InSourceCounts)));
@@ -1429,7 +1627,10 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     }
     for (const FString& Warning : Bundle.Warnings)
     {
-        Add(TEXT("- WARNING: ") + OneLine(Warning));
+        if (!Warning.StartsWith(TEXT("Compared with ")) && !Warning.StartsWith(TEXT("Take durations differ")))
+        {
+            Add(TEXT("- WARNING: ") + OneLine(Warning));
+        }
     }
     Section = Other;
     for (const FString& Legend : JJAnimReviewNotes::GroupLegend(Bundle.Annotations))
@@ -1445,29 +1646,33 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
         Add(TEXT("- image: ") + OneLine(Image, 160));
     }
 
-    TArray<FJJReviewCheckResult> Differences = Bundle.TakeDifferences;
-    Differences.StableSort([](const FJJReviewCheckResult& A, const FJJReviewCheckResult& B)
+    PendingHeader = TEXT("## 테이크 차이\n");
+    const FString DurationPrefix = TEXT("Take durations differ: ");
+    for (const FString& Warning : Bundle.Warnings)
     {
-        return A.Measured > B.Measured;
-    });
-    if (!Differences.IsEmpty())
-    {
-        PendingHeader = TEXT("## 테이크 차이\n");
-        for (int32 Index = 0; Index < FMath::Min(3, Differences.Num()); ++Index)
+        if (Warning.StartsWith(DurationPrefix))
         {
-            Add(CheckLine(Differences[Index]));
+            Section = Other;
+            Add(Warning.Mid(DurationPrefix.Len()));
+            break;
         }
-        Omitted[Other] += FMath::Max(0, Differences.Num() - 3);
     }
-
-    int64 TotalOmitted = 0;
-    for (const int32 Count : Omitted)
+    Section = Differences;
+    const int32 DifferenceCount = FMath::Min(5, Bundle.TakeDifferences.Num());
+    for (int32 Index = 0; Index < DifferenceCount; ++Index)
     {
-        TotalOmitted += Count;
+        const FJJReviewTakeDifference& Difference = Bundle.TakeDifferences[Index];
+        const FString Frames = Difference.StartFrame == Difference.EndFrame
+            ? FString::Printf(TEXT("%df"), Difference.StartFrame)
+            : FString::Printf(TEXT("%d–%df"), Difference.StartFrame, Difference.EndFrame);
+        Add(FString::Printf(TEXT("- %s %s 최대 %.1fcm %.0f도 (%s %df)"), *Difference.Part, *Frames,
+            Difference.MoveCm, Difference.RotationDegrees, *Difference.Bone.ToString(), Difference.Frame));
     }
+    Omitted[Differences] += Bundle.TakeDifferences.Num() - DifferenceCount;
+
+    const int64 TotalOmitted = static_cast<int64>(Omitted[Failures]) + Omitted[Warnings] + Omitted[Notes] + Omitted[Other];
     Output += FString::Printf(
-        TEXT("\nOmitted: %lld. failures=%d warnings=%d current=%d previous=%d other=%d. Full data: review.json; samples: pose.json.\n"),
-        static_cast<long long>(TotalOmitted),
-        Omitted[Failures], Omitted[Warnings], Omitted[Current], Omitted[Previous], Omitted[Other]);
+        TEXT("\nOmitted: %lld. failures=%d warnings=%d notes=%d differences=%d other=%d. Full data: review.json; samples: pose.json.\n"),
+        static_cast<long long>(TotalOmitted), Omitted[Failures], Omitted[Warnings], Omitted[Notes], Omitted[Differences], Omitted[Other]);
     return Output;
 }

@@ -67,6 +67,7 @@ namespace JJAnimReviewKitTestsPrivate
         Annotation.AuthoredContentId = ContentId;
         Annotation.Status = Status;
         Annotation.Frame = 1;
+        Annotation.EndFrame = 1;
         Annotation.Bone = FName(TEXT("child"));
         Annotation.Text = TEXT("raise the arm");
         return Annotation;
@@ -249,7 +250,7 @@ bool FJJAnimReviewTakeLifecycleTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Carried annotation keeps its id"), Carried.AnnotationId, FString(TEXT("a-open")));
         TestEqual(TEXT("Carried annotation keeps its authored take"), Carried.AuthoredTake, FString(TEXT("take_1")));
         TestEqual(TEXT("Carried annotation keeps its authored content"), Carried.AuthoredContentId, IdA);
-        TestTrue(TEXT("Carried annotation is marked as from a previous version"), Carried.bFromPreviousVersion);
+        TestTrue(TEXT("Carried annotation is marked as from a previous version"), Carried.AuthoredTake != Changed.Take);
     }
 
     TestEqual(TEXT("New content does not carry images"), Changed.Images.Num(), 0);
@@ -311,7 +312,6 @@ bool FJJAnimReviewRetentionTest::RunTest(const FString& Parameters)
     for (FJJReviewBundle& Take : WithOpen)
     {
         Take.Annotations.Add(MakeAnnotation(TEXT("keep"), TEXT("take_1"), Id));
-        Take.Annotations.Last().bFromPreviousVersion = Take.TakeNumber != 1;
     }
     TestTrue(TEXT("Authored take of a note open in the latest survives; carried-only intermediates are pruned"),
         PrunedNumbers(WithOpen, JJAnimReviewModel::SelectPrunableTakes(WithOpen)) == TArray<int32>({ 2, 3 }));
@@ -376,7 +376,6 @@ bool FJJAnimReviewMarkdownBudgetTest::RunTest(const FString& Parameters)
     Bundle.Checks = { Warning, Failure, Passed };
 
     Bundle.Annotations.Add(MakeAnnotation(TEXT("old"), TEXT("take_1"), IdA));
-    Bundle.Annotations.Last().bFromPreviousVersion = true;
     Bundle.Annotations.Add(MakeAnnotation(TEXT("new"), Bundle.Take, IdB));
 
     const FString Small = JJAnimReviewModel::MakeMarkdown(Bundle);
@@ -385,11 +384,10 @@ bool FJJAnimReviewMarkdownBudgetTest::RunTest(const FString& Parameters)
     const int32 WarningAt = Small.Find(TEXT("- warning pop"));
     TestTrue(TEXT("Failures are listed before warnings"), FailedAt != INDEX_NONE && WarningAt != INDEX_NONE && FailedAt < WarningAt);
     TestTrue(TEXT("Passed checks are summarized"), Small.Contains(TEXT("passed: 1")));
-    const int32 CurrentSection = Small.Find(TEXT("## 이번 지적"));
-    const int32 PreviousSection = Small.Find(TEXT("## 이전 지적(미해결)"));
+    const int32 InstructionSection = Small.Find(TEXT("## 사용자 지시 (고칠 것)"));
     const int32 PreviousNote = Small.Find(TEXT("[take_1에서 작성]"));
-    TestTrue(TEXT("Carried note is listed in the previous section"),
-        CurrentSection != INDEX_NONE && PreviousSection > CurrentSection && PreviousNote > PreviousSection);
+    TestTrue(TEXT("Carried note is listed with its origin take"),
+        InstructionSection != INDEX_NONE && PreviousNote > InstructionSection);
     TestTrue(TEXT("Nothing omitted for a small bundle"), Small.Contains(TEXT("Omitted: 0.")));
 
     for (int32 Index = 0; Index < 300; ++Index)
@@ -402,9 +400,10 @@ bool FJJAnimReviewMarkdownBudgetTest::RunTest(const FString& Parameters)
     // R0-fix M3 (U-R0-3=A): 6000-byte budget including footer, per-section omitted counts.
     TestTrue(FString::Printf(TEXT("Large bundle stays within 6000 UTF-8 bytes (%d)"), Bytes), Bytes <= 6000);
     TestFalse(TEXT("Large bundle reports omitted lines"), Large.Contains(TEXT("Omitted: 0.")));
-    TestFalse(TEXT("Omitted current notes are counted per section"), Large.Contains(TEXT("current=0")));
-    TestTrue(TEXT("No failures were omitted"), Large.Contains(TEXT("failures=0")));
-    TestTrue(TEXT("Failure line survives truncation"), Large.Contains(TEXT("foot_slide")));
+    TestFalse(TEXT("Omitted current notes are counted per section"), Large.Contains(TEXT("notes=0")));
+    // R19: user instructions come before the failures, so a flood of them may push failures out; that is counted.
+    TestTrue(TEXT("User instructions come first"), Large.Contains(TEXT("## 사용자 지시 (고칠 것)")));
+    TestTrue(TEXT("A dropped failure is reported"), Large.Contains(TEXT("foot_slide")) || !Large.Contains(TEXT("failures=0")));
     return true;
 }
 
@@ -457,7 +456,7 @@ bool FJJAnimReviewJsonTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Missing field is rejected"), JJAnimReviewModel::FromJson(Write(Missing), Loaded, Error));
 
     TSharedPtr<FJsonObject> Future = MakeShared<FJsonObject>(*Object);
-    Future->SetNumberField(TEXT("schemaVersion"), 6);
+    Future->SetNumberField(TEXT("schemaVersion"), 7);
     TestFalse(TEXT("Unsupported schema version is rejected"), JJAnimReviewModel::FromJson(Write(Future), Loaded, Error));
 
     TestFalse(TEXT("Garbage is rejected"), JJAnimReviewModel::FromJson(TEXT("{not json"), Loaded, Error));

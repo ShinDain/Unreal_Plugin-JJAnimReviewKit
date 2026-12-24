@@ -407,7 +407,7 @@ bool JJAnimReviewEngineCompat::CaptureSheetWithNotes(UAnimSequence* Animation, c
             TSet<FName> Highlighted;
             for (const auto& Note : Notes)
             {
-                if (Note.Status == TEXT("open") && Sample->SourceFrame >= Note.Frame
+                if (Note.Status == TEXT("open") && Sample->SourceFrame >= JJAnimReviewNotes::Range(Note).X
                     && Sample->SourceFrame <= JJAnimReviewNotes::EndFrame(Note))
                 {
                     for (FName Bone : JJAnimReviewNotes::Targets(Note))

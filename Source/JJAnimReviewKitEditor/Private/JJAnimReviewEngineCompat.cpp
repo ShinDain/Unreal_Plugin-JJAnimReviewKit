@@ -38,14 +38,7 @@ namespace JJAnimReviewEngineCompatPrivate
     void AddLimbs(const FReferenceSkeleton& Reference, FJJReviewCheckContext& Context)
     {
         const TArray<FTransform> Components = ReferenceComponents(Reference);
-        const TCHAR* Chains[][3] =
-        {
-            { TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l") },
-            { TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r") },
-            { TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l") },
-            { TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r") }
-        };
-        for (const auto& Chain : Chains)
+        for (const auto& Chain : JJAnimReviewChecks::LimbBones)
         {
             const int32 Upper = Reference.FindBoneIndex(FName(Chain[0]));
             const int32 Middle = Reference.FindBoneIndex(FName(Chain[1]));
@@ -238,19 +231,6 @@ namespace JJAnimReviewEngineCompat
         if (!Mesh)
         {
             Mesh = Animation->GetSkeleton()->GetPreviewMesh();
-        }
-        for (const FJJReviewSocketBonePair& Pair : Profile.SocketBonePairs)
-        {
-            const USkeletalMeshSocket* Socket = Mesh ? Mesh->FindSocket(Pair.Socket) : Animation->GetSkeleton()->FindSocket(Pair.Socket);
-            if (Socket)
-            {
-                FJJReviewSocket Item;
-                Item.Socket = Pair.Socket;
-                Item.Parent = Socket->BoneName;
-                Item.Target = Pair.Bone;
-                Item.Local = Socket->GetSocketLocalTransform();
-                Result.Sockets.Add(Item);
-            }
         }
         const UPhysicsAsset* Physics = Mesh ? Mesh->GetPhysicsAsset() : nullptr;
         const FReferenceSkeleton& Reference = Animation->GetSkeleton()->GetReferenceSkeleton();

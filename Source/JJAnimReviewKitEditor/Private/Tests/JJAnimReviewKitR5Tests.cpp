@@ -167,12 +167,10 @@ bool FJJAnimReviewTargetsTest::RunTest(const FString& Parameters)
     FJJReviewAnnotation Group = R5MakeNote(TEXT("g"), 4, 12);
     Group.GroupName = TEXT("왼팔");
     Group.Bones = { FName(TEXT("upperarm_l")), FName(TEXT("lowerarm_l")) };
-    Group.Direction = TEXT("+Z");
-    Group.Amount = TEXT("much");
     Group.Text = TEXT("raise\nthen strike");
     TestEqual(TEXT("Group snapshot is the target"), JJAnimReviewNotes::Targets(Group).Num(), 2);
     const FString Line = JJAnimReviewNotes::AnnotationLine(Group);
-    TestTrue(FString::Printf(TEXT("Line has range and group (%s)"), *Line), Line.StartsWith(TEXT("4–12f [왼팔] +Z much")));
+    TestTrue(FString::Printf(TEXT("Line has range and group (%s)"), *Line), Line.StartsWith(TEXT("4–12f [왼팔] raise then strike")));
     TestFalse(TEXT("Line is a single line"), Line.Contains(TEXT("\n")));
 
     FJJReviewAnnotation Multi = R5MakeNote(TEXT("m"), 2);
@@ -382,7 +380,7 @@ bool FJJAnimReviewSchema2Test::RunTest(const FString& Parameters)
         TestTrue(TEXT("Image path survives"), Note.Images == TArray<FString>{ TEXT("notes/g/ref.png") });
     }
     TestFalse(TEXT("Schema 1 is rejected"),
-        JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"schemaVersion\": 5"), TEXT("\"schemaVersion\": 1")), Loaded, Error));
+        JJAnimReviewModel::FromJson(Json.Replace(TEXT("\"schemaVersion\": 6"), TEXT("\"schemaVersion\": 1")), Loaded, Error));
 
     const FString Markdown = JJAnimReviewModel::MakeMarkdown(Bundle);
     TestTrue(TEXT("Markdown has the group legend"), Markdown.Contains(TEXT("왼팔 = upperarm_l, lowerarm_l, hand_l")));
@@ -498,7 +496,7 @@ bool FJJAnimReviewStoreR5Test::RunTest(const FString& Parameters)
         FJJReviewBundle Bundle = R5MakeBundle(1);
         Bundle.Asset = AssetA;
         Bundle.ContentId = Pose.ContentId;
-        FJJReviewAnnotation Note = R5MakeNote(TEXT("note1"), 0);
+        FJJReviewAnnotation Note = R5MakeNote(TEXT("note1"), 0, 0);
         Note.AuthoredContentId = Pose.ContentId;
 
         const FString Source = OutputRoot / TEXT("source.png");

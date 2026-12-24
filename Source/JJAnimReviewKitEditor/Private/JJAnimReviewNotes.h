@@ -62,6 +62,13 @@ struct FJJReviewVisibilityBounds
 };
 
 // Pure value/JSON operations, with no asset, editor, renderer or filesystem access.
+enum class EJJReviewTurn
+{
+    User,
+    AI,
+    Done
+};
+
 namespace JJAnimReviewNotes
 {
     bool AppliesPreviewRootMotion(bool bIgnoreMode, bool bEnableRootMotion, bool bSimulatingPhysics);
@@ -98,10 +105,18 @@ namespace JJAnimReviewNotes
     FLinearColor VertexColor(const TArray<FJJReviewVertexInfluence>& Influences,
         const TMap<FName, FJJReviewBoneColor>& Colors);
     int32 EndFrame(const FJJReviewAnnotation& Note);
-    bool IsPendingAI(const FJJReviewAnnotation& Note);
-    bool ParseAINotes(const FString& Json, TArray<FJJReviewAnnotation>& Notes, FString& Error);
+    FIntPoint Range(const FJJReviewAnnotation& Note);
+    bool LastIsAI(const FJJReviewAnnotation& Note);
+    EJJReviewTurn Turn(const FJJReviewAnnotation& Note);
+    int32 InstructionCount(const FJJReviewAnnotation& Note);
+    FString Number(const FJJReviewAnnotation& Note, TConstArrayView<FJJReviewAnnotation> Notes);
+    FJJReviewReply FirstMessage(const FJJReviewAnnotation& Note);
+    FJJReviewReply LastMessage(const FJJReviewAnnotation& Note);
+    bool ParseAINotes(const FString& Json, TArray<FJJReviewAnnotation>& Notes, FString& Error,
+        TMap<int32, FString>* ReplyPrefixes = nullptr);
     bool ValidateAINotes(const TArray<FJJReviewAnnotation>& Notes, const FJJReviewPoseData& Pose, FString& Error);
-    void ApplyAINotes(FJJReviewBundle& Bundle, const TArray<FJJReviewAnnotation>& Notes);
+    bool ApplyAINotes(FJJReviewBundle& Bundle, const TArray<FJJReviewAnnotation>& Notes,
+        const TMap<int32, FString>& ReplyPrefixes = {}, TConstArrayView<FJJReviewBundle> Takes = {}, FString* Error = nullptr);
     bool ValidateRange(const FJJReviewAnnotation& Note, int32 LastFrame, FString& Error);
     bool IsSafeImagePath(const FString& Path);
     TArray<FName> Targets(const FJJReviewAnnotation& Note);
@@ -109,6 +124,7 @@ namespace JJAnimReviewNotes
     FString AuthoredTakeLabel(const FJJReviewAnnotation& Note, const FString& CurrentTake,
         const TMap<FString, int32>& LastFrames);
     void SplitPoseInstruction(const FString& Text, FString& Message, FString& Instruction);
+    FString PoseText(const FJJReviewAnnotation& Note, double ForwardYawOffset);
     FString AnnotationLine(const FJJReviewAnnotation& Note, int32 TextLimit = 160, bool bMultiline = false);
     TArray<FString> GroupLegend(const TArray<FJJReviewAnnotation>& Notes);
     TArray<FString> UnreferencedImageFolders(const TArray<FString>& Folders, const TArray<FJJReviewBundle>& Remaining);
