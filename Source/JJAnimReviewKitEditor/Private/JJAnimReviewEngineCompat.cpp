@@ -202,7 +202,8 @@ namespace JJAnimReviewEngineCompatPrivate
 
 namespace JJAnimReviewEngineCompat
 {
-    FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile)
+    FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile,
+        const FString& JointStandard)
     {
         check(IsInGameThread());
         // A10: Read-only public preview mesh, socket and constraint metadata.
@@ -227,9 +228,21 @@ namespace JJAnimReviewEngineCompat
             }
         }
         const UPhysicsAsset* Physics = Mesh ? Mesh->GetPhysicsAsset() : nullptr;
+        const FReferenceSkeleton& Reference = Animation->GetSkeleton()->GetReferenceSkeleton();
         // A54: reference skeleton bend axes and supported PhysicsAsset shapes.
-        JJAnimReviewEngineCompatPrivate::AddLimbs(Animation->GetSkeleton()->GetReferenceSkeleton(), Result);
+        JJAnimReviewEngineCompatPrivate::AddLimbs(Reference, Result);
         JJAnimReviewEngineCompatPrivate::AddBodyPairs(Mesh, Physics, Result);
+        // A61: sample and reference transforms both use the animation's skeleton.
+        Result.JointStandard = JointStandard;
+        if (JointStandard != TEXT("none") && Profile.ForwardYawOffset == 90.0)
+        {
+            const TArray<FTransform> Components = JJAnimReviewEngineCompatPrivate::ReferenceComponents(Reference);
+            Result.ReferencePose.Reserve(Components.Num());
+            for (int32 Index = 0; Index < Components.Num(); ++Index)
+            {
+                Result.ReferencePose.Add(Reference.GetBoneName(Index), Components[Index]);
+            }
+        }
         if (Physics)
         {
             for (const UPhysicsConstraintTemplate* Template : Physics->ConstraintSetup)
@@ -356,6 +369,22 @@ namespace JJAnimReviewEngineCompat
             return false;
         }
         Settings = Profile->Settings;
+        if (!JJAnimReviewModel::IsJointStandard(Settings.JointStandard))
+        {
+            Error = TEXT("Invalid profile jointStandard: ") + Settings.JointStandard;
+            return false;
+        }
+        if (!Settings.Checks.Contains(TEXT("joint_range")) || !Settings.Checks.Contains(TEXT("body_speed")))
+        {
+            const FJJReviewProfileSettings Defaults;
+            for (const FName CheckName : { FName(TEXT("joint_range")), FName(TEXT("body_speed")) })
+            {
+                if (!Settings.Checks.Contains(CheckName))
+                {
+                    Settings.Checks.Add(CheckName, Defaults.Checks.FindChecked(CheckName));
+                }
+            }
+        }
         for (const auto& Entry : Settings.Checks)
         {
             if (!Entry.Value.Severity.Equals(TEXT("failed"), ESearchCase::CaseSensitive)

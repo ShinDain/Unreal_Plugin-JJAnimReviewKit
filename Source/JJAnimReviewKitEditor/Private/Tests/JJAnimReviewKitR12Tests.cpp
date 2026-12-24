@@ -107,6 +107,11 @@ namespace JJAnimReviewKitR12TestsPrivate
             Value->AsObject()->RemoveField(TEXT("author"));
             Value->AsObject()->RemoveField(TEXT("reply"));
         }
+        // Fields added by v5: the joint standard in the profile and the v2 clip.
+        Object->GetObjectField(TEXT("profileSettings"))->RemoveField(TEXT("jointStandard"));
+        const TSharedPtr<FJsonObject> Clip = Object->GetObjectField(TEXT("clip"));
+        Clip->RemoveField(TEXT("jointStandard"));
+        Clip->SetNumberField(TEXT("schemaVersion"), 1);
         if (Version == 2)
         {
             Object->RemoveField(TEXT("clip"));
@@ -303,7 +308,7 @@ bool FJJAnimReviewR12MigrationTest::RunTest(const FString& Parameters)
         {
             continue;
         }
-        TestEqual(TEXT("Becomes v4"), Loaded.SchemaVersion, 4);
+        TestEqual(TEXT("Becomes v5"), Loaded.SchemaVersion, 5);
         TestTrue(TEXT("User note, no reply"), Loaded.Annotations.Num() == 1 && Loaded.Annotations[0].Author.IsEmpty()
             && Loaded.Annotations[0].Reply.IsEmpty() && Loaded.Annotations[0].Text == TEXT("user"));
         for (const TCHAR* Field : { TEXT("author"), TEXT("reply") })
@@ -320,11 +325,11 @@ bool FJJAnimReviewR12MigrationTest::RunTest(const FString& Parameters)
     FString Json;
     JJAnimReviewModel::ToJson(Bundle, Json);
     FJJReviewBundle Loaded;
-    TestTrue(FString::Printf(TEXT("v4 round trip (%s)"), *Error), R12Reads(Json, Loaded, Error));
+    TestTrue(FString::Printf(TEXT("v5 round trip (%s)"), *Error), R12Reads(Json, Loaded, Error));
     FString Again;
     JJAnimReviewModel::ToJson(Loaded, Again);
     TestEqual(TEXT("Round trip is stable"), Again, Json);
-    TestEqual(TEXT("Written as v4"), static_cast<int32>(R12Parse(Json)->GetNumberField(TEXT("schemaVersion"))), 4);
+    TestEqual(TEXT("Written as v5"), static_cast<int32>(R12Parse(Json)->GetNumberField(TEXT("schemaVersion"))), 5);
 
     auto Bad = [&](const TCHAR* Label, int32 Index, TFunctionRef<void(FJsonObject&)> Change)
     {
@@ -339,8 +344,8 @@ bool FJJAnimReviewR12MigrationTest::RunTest(const FString& Parameters)
     Bad(TEXT("User note with reply"), 0, [](FJsonObject& Note) { Note.SetStringField(TEXT("reply"), TEXT("x")); });
     Bad(TEXT("Reply of another type"), 1, [](FJsonObject& Note) { Note.SetArrayField(TEXT("reply"), {}); });
     const TSharedPtr<FJsonObject> Future = R12Parse(Json);
-    Future->SetNumberField(TEXT("schemaVersion"), 5);
-    TestFalse(TEXT("v5 is rejected"), R12Reads(R12Write(Future), Loaded, Error));
+    Future->SetNumberField(TEXT("schemaVersion"), 6);
+    TestFalse(TEXT("v6 is rejected"), R12Reads(R12Write(Future), Loaded, Error));
     return true;
 }
 
@@ -358,7 +363,7 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
     const TMap<FString, FString> Before = R12Snapshot(Root);
     TArray<FString> Files;
     IFileManager::Get().FindFilesRecursive(Files, *Root, TEXT("review.json"), true, false);
-    int32 Versions[5] = {};
+    int32 Versions[6] = {};
     int32 Notes = 0;
     int32 AsV3 = 0;
     FString Sample;
@@ -370,7 +375,7 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
         FFileHelper::LoadFileToString(Json, *File);
         const TSharedPtr<FJsonObject> Object = R12Parse(Json);
         const int32 Version = Object ? static_cast<int32>(Object->GetNumberField(TEXT("schemaVersion"))) : 0;
-        if (Version < 2 || Version > 4)
+        if (Version < 2 || Version > 5)
         {
             continue;
         }
@@ -381,15 +386,18 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
             continue;
         }
         Notes += Bundle.Annotations.Num();
-        TestTrue(TEXT("Migrated to v4 with user notes only: ") + File, Bundle.SchemaVersion == 4
-            && !Bundle.Annotations.ContainsByPredicate([](const FJJReviewAnnotation& Note) { return !Note.Author.IsEmpty() || !Note.Reply.IsEmpty(); }));
+        TestTrue(TEXT("Migrated to v5, no notes invented for old records: ") + File, Bundle.SchemaVersion == 5
+            && (Version >= 4 || !Bundle.Annotations.ContainsByPredicate([](const FJJReviewAnnotation& Note) { return !Note.Author.IsEmpty() || !Note.Reply.IsEmpty(); })));
         FString Written;
         FJJReviewBundle Back;
-        TestTrue(TEXT("Writes v4 that reads again: ") + File, JJAnimReviewModel::ToJson(Bundle, Written) && R12Reads(Written, Back, Error)
-            && static_cast<int32>(R12Parse(Written)->GetNumberField(TEXT("schemaVersion"))) == 4);
-        // No v3 record exists on disk, so one is made from each real record.
+        TestTrue(TEXT("Writes v5 that reads again: ") + File, JJAnimReviewModel::ToJson(Bundle, Written) && R12Reads(Written, Back, Error)
+            && static_cast<int32>(R12Parse(Written)->GetNumberField(TEXT("schemaVersion"))) == 5);
+        // No v3 record exists on disk, so one is made from each v2 record. Newer records may hold values v3 cannot.
         FString Again;
-        if (R12Reads(R12Write(R12AsOld(Bundle, 3)), Back, Error) && JJAnimReviewModel::ToJson(Back, Again) && Again == Written)
+        if (Version > 3)
+        {
+        }
+        else if (R12Reads(R12Write(R12AsOld(Bundle, 3)), Back, Error) && JJAnimReviewModel::ToJson(Back, Again) && Again == Written)
         {
             ++AsV3;
         }
@@ -403,14 +411,14 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
         }
     }
     TestTrue(TEXT("Reading changed nothing"), R12Snapshot(Root).OrderIndependentCompareEqual(Before));
-    AddInfo(FString::Printf(TEXT("review.json %d: v2 %d, v3 %d, v4 %d, notes %d, v3-shaped %d"),
-        Files.Num(), Versions[2], Versions[3], Versions[4], Notes, AsV3));
+    AddInfo(FString::Printf(TEXT("review.json %d: v2 %d, v3 %d, v4 %d, v5 %d, notes %d, v3-shaped %d"),
+        Files.Num(), Versions[2], Versions[3], Versions[4], Versions[5], Notes, AsV3));
     if (!TestFalse(TEXT("A v2 record exists"), Sample.IsEmpty()))
     {
         return false;
     }
 
-    // Through the store: only the take that is saved again becomes v4.
+    // Through the store: only the take that is saved again becomes v5.
     const FString AssetFolder = FPaths::GetPath(FPaths::GetPath(Sample));
     const FString Output = TEXT("ClaudeTests_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
     FString OutputRoot;
@@ -451,7 +459,7 @@ bool FJJAnimReviewR12RecordsTest::RunTest(const FString& Parameters)
     }
     TestTrue(TEXT("Latest take saves: ") + Error, Store.ReadPose(Takes.Last(), Pose, Error) && Store.Save(Takes.Last(), Pose, Error));
     const FString Latest = Copy / Takes.Last().Take / TEXT("review.json");
-    TestEqual(TEXT("The saved take is v4"), static_cast<int32>(R12Parse(R12Text(Latest))->GetNumberField(TEXT("schemaVersion"))), 4);
+    TestEqual(TEXT("The saved take is v5"), static_cast<int32>(R12Parse(R12Text(Latest))->GetNumberField(TEXT("schemaVersion"))), 5);
     for (const auto& Pair : Copied)
     {
         if (Pair.Key.EndsWith(TEXT("review.json")) && !Pair.Key.Contains(TEXT("/") + Takes.Last().Take + TEXT("/")))

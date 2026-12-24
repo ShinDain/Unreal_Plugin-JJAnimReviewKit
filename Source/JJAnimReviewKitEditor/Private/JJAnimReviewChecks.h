@@ -60,6 +60,8 @@ struct FJJReviewCheckContext
     TArray<FString> Warnings;
     TArray<FJJReviewLimb> Limbs;
     TArray<FJJReviewBodyPair> BodyPairs;
+    FString JointStandard = TEXT("none");
+    TMap<FName, FTransform> ReferencePose;
 };
 
 namespace JJAnimReviewChecks

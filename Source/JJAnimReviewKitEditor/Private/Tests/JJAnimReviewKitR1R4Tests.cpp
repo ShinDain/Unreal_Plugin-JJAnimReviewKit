@@ -225,12 +225,21 @@ bool FJJAnimReviewRootDiscontinuityTest::RunTest(const FString& Parameters)
     {
         State.RootMotion.X = Frame * 3.0 + (Frame >= 8 ? 30.0 : 0.0);
     });
-    const FJJReviewCheckResult* Failure = FindStatus(
-        JJAnimReviewChecks::Evaluate(Jump, Profile, Context), TEXT("root_discontinuity"), TEXT("failed"));
+    // Since R13 a step also reads as a weaker returning pop one sample earlier; the strongest row is the jump.
+    const TArray<FJJReviewCheckResult> JumpResults = JJAnimReviewChecks::Evaluate(Jump, Profile, Context);
+    const FJJReviewCheckResult* Failure = nullptr;
+    for (const FJJReviewCheckResult& Result : JumpResults)
+    {
+        if (Result.Check == TEXT("root_discontinuity") && Result.Status == TEXT("failed") && (!Failure || Result.Measured > Failure->Measured))
+        {
+            Failure = &Result;
+        }
+    }
     TestNotNull(TEXT("30cm root jump is detected"), Failure);
     if (Failure)
     {
-        TestEqual(TEXT("Jump is reported at frame 8"), Failure->StartFrame, 8);
+        TestEqual(TEXT("Jump interval starts at frame 7"), Failure->StartFrame, 7);
+        TestEqual(TEXT("Jump interval ends at frame 8"), Failure->EndFrame, 8);
     }
     return true;
 }
@@ -418,7 +427,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewCleanAndInputTest,
 
 bool FJJAnimReviewCleanAndInputTest::RunTest(const FString& Parameters)
 {
-    // Default profile (all seven checks) on clean data: no failures.
+    // Default profile (every default check) on clean data: no failures.
     FJJReviewProfileSettings Profile;
     Profile.FootBones = { FName(TEXT("foot_l")) };
     Profile.PenetrationBones = { FName(TEXT("hand_r")) };
@@ -441,7 +450,7 @@ bool FJJAnimReviewCleanAndInputTest::RunTest(const FString& Parameters)
         }
     }
     TestEqual(TEXT("Clean data has no failures (no false positives)"), Failed, 0);
-    TestTrue(TEXT("Default profile runs all ten checks"), Profile.Checks.Num() == 10);
+    TestTrue(TEXT("Default profile runs all thirteen checks"), Profile.Checks.Num() == 13);
 
     FJJReviewPoseData Broken = Clean;
     Broken.Samples[3].ComponentTransforms.Pop();

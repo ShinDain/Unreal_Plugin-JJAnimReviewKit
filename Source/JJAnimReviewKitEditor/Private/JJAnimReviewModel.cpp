@@ -10,6 +10,21 @@
 
 namespace JJAnimReviewModelPrivate
 {
+    bool UpgradeClipV1(FJsonObject& Clip, FString& Error)
+    {
+        const TSharedPtr<FJsonValue> Version = Clip.TryGetField(TEXT("schemaVersion"));
+        if (!Version || Version->Type != EJson::Number || Version->AsNumber() != 1
+            || Clip.HasField(TEXT("jointStandard")))
+        {
+            Error = TEXT("Invalid v1 clip schema or unexpected jointStandard");
+            return false;
+        }
+
+        Clip.SetStringField(TEXT("jointStandard"), TEXT("auto"));
+        Clip.SetNumberField(TEXT("schemaVersion"), 2);
+        return true;
+    }
+
     bool ValidateJsonValue(const TSharedPtr<FJsonValue>& Value, const FProperty* Property, FString& Error)
     {
         if (!Value.IsValid() || Value->Type == EJson::Null)
@@ -314,8 +329,9 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
 {
     const bool bBundle = Type == FJJReviewBundle::StaticStruct();
     const bool bTargets = Type == FJJReviewTargets::StaticStruct();
-    const bool bIndependent = Type == FJJReviewClipInfo::StaticStruct() || Type == FJJReviewBrief::StaticStruct();
-    const int32 ExpectedVersion = bBundle ? 4 : (bIndependent ? 1 : 2);
+    const bool bClip = Type == FJJReviewClipInfo::StaticStruct();
+    const bool bBrief = Type == FJJReviewBrief::StaticStruct();
+    const int32 ExpectedVersion = bBundle ? 5 : (bBrief ? 1 : 2);
     const TSharedPtr<FJsonValue> Version = Object->TryGetField(TEXT("schemaVersion"));
     if (!Version || Version->Type != EJson::Number)
     {
@@ -325,6 +341,10 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
     if (Version->AsNumber() == ExpectedVersion)
     {
         return true;
+    }
+    if (bClip && Version->AsNumber() == 1)
+    {
+        return JJAnimReviewModelPrivate::UpgradeClipV1(*Object, Error);
     }
     if (bTargets && Version->AsNumber() == 1)
     {
@@ -351,6 +371,26 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
         Object->SetNumberField(TEXT("schemaVersion"), 2);
         return true;
     }
+    if (bBundle && Version->AsNumber() == 4)
+    {
+        const TSharedPtr<FJsonObject>* Profile = nullptr;
+        const TSharedPtr<FJsonObject>* Clip = nullptr;
+        if (!Object->TryGetObjectField(TEXT("profileSettings"), Profile)
+            || (*Profile)->HasField(TEXT("jointStandard"))
+            || !Object->TryGetObjectField(TEXT("clip"), Clip))
+        {
+            Error = TEXT("Invalid v4 bundle fields or unexpected jointStandard");
+            return false;
+        }
+        if (!JJAnimReviewModelPrivate::UpgradeClipV1(**Clip, Error))
+        {
+            return false;
+        }
+
+        (*Profile)->SetStringField(TEXT("jointStandard"), TEXT("none"));
+        Object->SetNumberField(TEXT("schemaVersion"), 5);
+        return true;
+    }
     if (bBundle && Version->AsNumber() == 3)
     {
         const TArray<TSharedPtr<FJsonValue>>* Annotations = nullptr;
@@ -371,7 +411,7 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
             Annotation->AsObject()->SetStringField(TEXT("reply"), TEXT(""));
         }
         Object->SetNumberField(TEXT("schemaVersion"), 4);
-        return true;
+        return PrepareJson(Object, Type, Error);
     }
     if (!bBundle || Version->AsNumber() != 2)
     {
@@ -403,7 +443,15 @@ bool JJAnimReviewModel::PrepareJson(const TSharedPtr<FJsonObject>& Object, const
         Error = TEXT("Unexpected v3 fields in v2 bundle");
         return false;
     }
-    Object->SetObjectField(TEXT("clip"), FJsonObjectConverter::UStructToJsonObject(Clip));
+    const TSharedPtr<FJsonObject> LegacyClip = FJsonObjectConverter::UStructToJsonObject(Clip);
+    if (!LegacyClip)
+    {
+        Error = TEXT("Cannot create v1 clip fields");
+        return false;
+    }
+    LegacyClip->RemoveField(TEXT("jointStandard"));
+    LegacyClip->SetNumberField(TEXT("schemaVersion"), 1);
+    Object->SetObjectField(TEXT("clip"), LegacyClip);
     Object->SetArrayField(TEXT("findings"), TArray<TSharedPtr<FJsonValue>>());
     (*Profile)->SetArrayField(TEXT("ignoredBones"), TArray<TSharedPtr<FJsonValue>>());
     (*Profile)->SetBoolField(TEXT("bGroundFromClip"), bEstimated);
@@ -516,18 +564,43 @@ bool JJAnimReviewModel::ProfileFromJson(const FString& Json, const FString& Skel
             return false;
         }
     }
+    if (!IsJointStandard(Parsed.JointStandard))
+    {
+        Error = TEXT("Invalid profile jointStandard: ") + Parsed.JointStandard;
+        return false;
+    }
     Settings = MoveTemp(Parsed);
     return true;
 }
 
+bool JJAnimReviewModel::IsJointStandard(const FString& Value, bool bAllowAuto)
+{
+    return Value.Equals(TEXT("none"), ESearchCase::CaseSensitive)
+        || Value.Equals(TEXT("female"), ESearchCase::CaseSensitive)
+        || Value.Equals(TEXT("male"), ESearchCase::CaseSensitive)
+        || Value.Equals(TEXT("machine"), ESearchCase::CaseSensitive)
+        || (bAllowAuto && Value.Equals(TEXT("auto"), ESearchCase::CaseSensitive));
+}
+
+const FString& JJAnimReviewModel::ResolveJointStandard(const FJJReviewProfileSettings& Profile,
+    const FJJReviewClipInfo& Clip)
+{
+    return Clip.JointStandard == TEXT("auto") ? Profile.JointStandard : Clip.JointStandard;
+}
+
 bool JJAnimReviewModel::ValidateClip(const FJJReviewClipInfo& Clip, const FString& Asset, FString& Error)
 {
-    if (Clip.SchemaVersion != 1 || !Clip.Asset.Equals(Asset, ESearchCase::IgnoreCase)
+    if (Clip.SchemaVersion != 2 || !Clip.Asset.Equals(Asset, ESearchCase::IgnoreCase)
         || (!Clip.Loop.Equals(TEXT("auto"), ESearchCase::CaseSensitive)
             && !Clip.Loop.Equals(TEXT("loop"), ESearchCase::CaseSensitive)
             && !Clip.Loop.Equals(TEXT("oneshot"), ESearchCase::CaseSensitive)))
     {
         Error = TEXT("Invalid clip schema, asset identity or loop mode");
+        return false;
+    }
+    if (!IsJointStandard(Clip.JointStandard, true))
+    {
+        Error = TEXT("Invalid clip jointStandard: ") + Clip.JointStandard;
         return false;
     }
     const FJJReviewProfileSettings Defaults;
@@ -679,12 +752,18 @@ bool JJAnimReviewModel::ComputeContentId(const FJJReviewPoseData& Pose, FString&
 
 bool JJAnimReviewModel::ValidateBundle(const FJJReviewBundle& Bundle, FString& Error)
 {
-    if (Bundle.SchemaVersion != 4 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
+    if (Bundle.SchemaVersion != 5 || Bundle.Asset.IsEmpty() || Bundle.TakeNumber <= 0
         || Bundle.Take != FString::Printf(TEXT("take_%d"), Bundle.TakeNumber)
         || (!Bundle.ContentId.StartsWith(TEXT("pose_md5_v1:"))
             && !Bundle.ContentId.StartsWith(TEXT("pose_md5_v2:"))))
     {
         Error = TEXT("Invalid bundle identity/schema; refusing to overwrite existing data");
+        return false;
+    }
+    if (Bundle.Clip.SchemaVersion != 2 || !IsJointStandard(Bundle.Clip.JointStandard, true)
+        || !IsJointStandard(Bundle.ProfileSettings.JointStandard))
+    {
+        Error = TEXT("Invalid bundle clip schema or jointStandard; refusing to overwrite existing data");
         return false;
     }
     TSet<FString> Ids;
@@ -959,8 +1038,31 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
     {
         Profile = TEXT("기본");
     }
-    Add(FString::Printf(TEXT("설정: %s / 원본: %s / Loop: %s"),
-        *Profile, *SourceSummary, *Bundle.Clip.Loop));
+    FString SettingsLine = FString::Printf(TEXT("설정: %s / 원본: %s / Loop: %s"),
+        *Profile, *SourceSummary, *Bundle.Clip.Loop);
+    const FString& JointStandard = ResolveJointStandard(Bundle.ProfileSettings, Bundle.Clip);
+    const TCHAR* JointStandardLabel = nullptr;
+    if (JointStandard == TEXT("female"))
+    {
+        JointStandardLabel = TEXT("여성");
+    }
+    else if (JointStandard == TEXT("male"))
+    {
+        JointStandardLabel = TEXT("남성");
+    }
+    else if (JointStandard == TEXT("machine"))
+    {
+        JointStandardLabel = TEXT("기계");
+    }
+    if (JointStandardLabel)
+    {
+        SettingsLine += FString::Printf(TEXT(" / 관절 기준: %s"), JointStandardLabel);
+        if (Bundle.Clip.JointStandard != TEXT("auto"))
+        {
+            SettingsLine += TEXT("(클립 지정)");
+        }
+    }
+    Add(SettingsLine);
     if (!TargetLine.IsEmpty())
     {
         Add(OneLine(TargetLine, MAX_int32));
@@ -1105,8 +1207,10 @@ FString JJAnimReviewModel::MakeMarkdown(const FJJReviewBundle& Bundle, const FSt
                 return bTargetA;
             }
         }
-        const bool bNewA = A.Check == TEXT("limb_direction") || A.Check == TEXT("limb_flip") || A.Check == TEXT("body_overlap");
-        const bool bNewB = B.Check == TEXT("limb_direction") || B.Check == TEXT("limb_flip") || B.Check == TEXT("body_overlap");
+        const bool bNewA = A.Check == TEXT("limb_direction") || A.Check == TEXT("limb_flip")
+            || A.Check == TEXT("body_overlap") || A.Check == TEXT("joint_range") || A.Check == TEXT("body_speed");
+        const bool bNewB = B.Check == TEXT("limb_direction") || B.Check == TEXT("limb_flip")
+            || B.Check == TEXT("body_overlap") || B.Check == TEXT("joint_range") || B.Check == TEXT("body_speed");
         if (bNewA != bNewB)
         {
             return bNewA;

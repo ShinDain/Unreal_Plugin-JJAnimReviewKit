@@ -89,6 +89,7 @@ namespace JJAnimReviewKitR8TestsPrivate
         const TSharedPtr<FJsonObject> Profile = Object->GetObjectField(TEXT("profileSettings"));
         Profile->RemoveField(TEXT("ignoredBones"));
         Profile->RemoveField(TEXT("bGroundFromClip"));
+        Profile->RemoveField(TEXT("jointStandard"));
         for (const auto& Entry : Profile->GetObjectField(TEXT("checks"))->Values)
         {
             Entry.Value->AsObject()->RemoveField(TEXT("severity"));
@@ -117,7 +118,7 @@ bool FJJAnimReviewR8V2Test::RunTest(const FString& Parameters)
         return false;
     }
     TestTrue(FString::Printf(TEXT("Migrated record validates (%s)"), *Error), JJAnimReviewModel::ValidateBundle(Loaded, Error));
-    TestEqual(TEXT("Migrated to v4 in memory"), Loaded.SchemaVersion, 4);
+    TestEqual(TEXT("Migrated to v5 in memory"), Loaded.SchemaVersion, 5);
     TestEqual(TEXT("Raw check kept"), Loaded.Checks.Num(), 1);
     TestEqual(TEXT("Take difference moved out of checks"), Loaded.TakeDifferences.Num(), 1);
     TestEqual(TEXT("No invented findings"), Loaded.Findings.Num(), 0);

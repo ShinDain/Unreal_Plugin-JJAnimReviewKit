@@ -53,7 +53,8 @@ namespace JJAnimReviewEngineCompat
     bool GetSourceTimes(UAnimSequence* Animation, TArray<double>& Times, FString& Error);
     bool Sample(UAnimSequence* Animation, const TArray<double>& Times,
         FJJReviewPoseData& Output, FString& Error, USkeletalMesh* OptionalMesh = nullptr);
-    FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile);
+    FJJReviewCheckContext CheckContext(UAnimSequence* Animation, const FJJReviewProfileSettings& Profile,
+        const FString& JointStandard = TEXT("none"));
     bool CaptureSheet(UAnimSequence* Animation, const FJJReviewPoseData& Pose,
         const FJJReviewCaptureSettings& Settings, const FString& Filename, FString& Reason);
     bool CaptureSheetWithNotes(UAnimSequence* Animation, const FJJReviewPoseData& Pose,

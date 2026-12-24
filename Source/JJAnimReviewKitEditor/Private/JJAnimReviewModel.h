@@ -22,6 +22,8 @@ namespace JJAnimReviewModel
     bool ValidateBrief(const FJJReviewBrief& Brief, const FString& Asset, FString& Error);
     bool EqualBrief(const FJJReviewBrief& A, const FJJReviewBrief& B);
     bool ValidateClip(const FJJReviewClipInfo& Clip, const FString& Asset, FString& Error);
+    bool IsJointStandard(const FString& Value, bool bAllowAuto = false);
+    const FString& ResolveJointStandard(const FJJReviewProfileSettings& Profile, const FJJReviewClipInfo& Clip);
 
     template<typename T>
     bool ToJson(const T& Value, FString& Json)

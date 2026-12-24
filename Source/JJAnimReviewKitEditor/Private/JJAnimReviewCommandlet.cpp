@@ -1,6 +1,7 @@
 #include "JJAnimReviewCommandlet.h"
 
 #include "JJAnimReviewEngineCompat.h"
+#include "JJAnimReviewModel.h"
 #include "JJAnimReviewService.h"
 #include "Misc/Parse.h"
 
@@ -8,7 +9,8 @@ DEFINE_LOG_CATEGORY_STATIC(LogJJAnimReviewCommandlet, Log, All);
 
 namespace JJAnimReviewCommandletPrivate
 {
-    bool ParseAssets(const FString& Params, TArray<FString>& Assets, FString& Error)
+    bool ParseAssets(const FString& Params, TArray<FString>& Assets, FString& Error,
+        TOptional<FString>* JointStandard = nullptr)
     {
         const TCHAR* Cursor = *Params;
         FString Token;
@@ -40,6 +42,16 @@ namespace JJAnimReviewCommandletPrivate
                 }
                 List = Value.TrimQuotes();
                 bAssets = true;
+            }
+            else if (Key == TEXT("JointStandard") && JointStandard)
+            {
+                Value = Value.TrimQuotes();
+                if (JointStandard->IsSet() || !JJAnimReviewModel::IsJointStandard(Value, true))
+                {
+                    Error = TEXT("Specify -JointStandard once as auto, none, female, male or machine");
+                    return false;
+                }
+                *JointStandard = MoveTemp(Value);
             }
             else if (Key == TEXT("Asset") || Key == TEXT("Sources") || Key == TEXT("Loop")
                 || Key == TEXT("Skip") || Key == TEXT("Notes") || Key == TEXT("Sheet"))
@@ -104,13 +116,13 @@ int32 UJJAnimReviewCommandlet::Main(const FString& Params)
 {
     TArray<FString> Assets;
     FString Error;
-    if (!JJAnimReviewCommandletPrivate::ParseAssets(Params, Assets, Error))
+    FJJAnimReviewRequest Request;
+    if (!JJAnimReviewCommandletPrivate::ParseAssets(Params, Assets, Error, &Request.JointStandard))
     {
         UE_LOG(LogJJAnimReviewCommandlet, Error, TEXT("%s"), *Error);
         return 2;
     }
 
-    FJJAnimReviewRequest Request;
     FParse::Value(*Params, TEXT("Asset="), Request.Asset);
     FParse::Value(*Params, TEXT("Profile="), Request.Profile);
     FParse::Value(*Params, TEXT("Output="), Request.Output);

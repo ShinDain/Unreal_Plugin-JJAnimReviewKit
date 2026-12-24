@@ -53,6 +53,10 @@ namespace JJAnimReviewServicePrivate
         {
             Clip.Loop = Request.Loop.GetValue();
         }
+        if (Request.JointStandard.IsSet())
+        {
+            Clip.JointStandard = Request.JointStandard.GetValue();
+        }
         if (Request.Skip.IsSet())
         {
             Clip.SkipChecks.Reset();
@@ -451,6 +455,11 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
         Response.Error = TEXT("JJAnimReview must be called on the game thread");
         return Response;
     }
+    if (Request.JointStandard.IsSet() && !JJAnimReviewModel::IsJointStandard(Request.JointStandard.GetValue(), true))
+    {
+        Response.Error = TEXT("Invalid -JointStandard: ") + Request.JointStandard.GetValue();
+        return Response;
+    }
     FString Asset;
     FString Profile;
     FString OutputRoot;
@@ -464,9 +473,10 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
     FJJAnimReviewStore Store;
     if (UAnimMontage* Montage = JJAnimReviewMontageCompat::LoadMontage(Asset))
     {
-        if (Request.Sources.IsSet() || Request.Loop.IsSet() || Request.Skip.IsSet() || Request.Notes.IsSet() || Request.bCapture)
+        if (Request.Sources.IsSet() || Request.Loop.IsSet() || Request.JointStandard.IsSet()
+            || Request.Skip.IsSet() || Request.Notes.IsSet() || Request.bCapture)
         {
-            Response.Error = TEXT("AnimMontage supports only -Profile and -Output; -Sources, -Loop, -Skip, -Notes and sheet capture are unsupported.");
+            Response.Error = TEXT("AnimMontage supports only -Profile and -Output; -Sources, -Loop, -JointStandard, -Skip, -Notes and sheet capture are unsupported.");
             return Response;
         }
 
@@ -554,7 +564,8 @@ FJJAnimReviewResponse JJAnimReviewService::Run(const FJJAnimReviewRequest& Reque
             Bundle.Warnings.Add(TEXT("Carried annotation range exceeds the shorter clip; adjust its range: ") + Note.AnnotationId);
         }
     }
-    FJJReviewCheckContext Context = JJAnimReviewEngineCompat::CheckContext(Animation, Bundle.ProfileSettings);
+    const FString& JointStandard = JJAnimReviewModel::ResolveJointStandard(Bundle.ProfileSettings, Clip);
+    FJJReviewCheckContext Context = JJAnimReviewEngineCompat::CheckContext(Animation, Bundle.ProfileSettings, JointStandard);
     Context.SkipChecks = Clip.SkipChecks;
     if (Clip.Loop == TEXT("loop"))
     {

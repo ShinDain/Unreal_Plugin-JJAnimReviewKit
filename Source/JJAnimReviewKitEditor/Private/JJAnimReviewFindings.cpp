@@ -8,17 +8,38 @@ namespace JJAnimReviewFindingsPrivate
         return A.Check == B.Check && A.Bone == B.Bone && A.Unit == B.Unit && A.Axis == B.Axis;
     }
 
-    const FJJReviewFinding* Find(const TArray<FJJReviewFinding>& Findings, const FJJReviewFinding& Key)
+    // Position of Finding among the present findings with its key, strongest first.
+    // Only joint_range keeps several findings (one per range) under one key.
+    int32 Rank(const TArray<FJJReviewFinding>& Findings, const FJJReviewFinding& Finding)
+    {
+        int32 Result = 0;
+        for (const FJJReviewFinding& Item : Findings)
+        {
+            if (&Item == &Finding || !SameKey(Item, Finding) || Item.State == TEXT("gone"))
+            {
+                continue;
+            }
+
+            const bool bEarlierTie = Item.Measured == Finding.Measured && &Item < &Finding;
+            if (Item.Measured > Finding.Measured || bEarlierTie)
+            {
+                ++Result;
+            }
+        }
+        return Result;
+    }
+
+    const FJJReviewFinding* Find(const TArray<FJJReviewFinding>& Findings, const FJJReviewFinding& Key, int32 KeyRank)
     {
         return Findings.FindByPredicate([&](const FJJReviewFinding& Item)
         {
-            return SameKey(Item, Key) && Item.State != TEXT("gone");
+            return SameKey(Item, Key) && Item.State != TEXT("gone") && Rank(Findings, Item) == KeyRank;
         });
     }
 
-    FString FirstSeen(const FJJReviewFinding& Finding, const FJJReviewBundle& Previous)
+    FString FirstSeen(const FJJReviewFinding& Finding, const FJJReviewBundle& Previous, int32 KeyRank)
     {
-        const FJJReviewFinding* Stored = Find(Previous.Findings, Finding);
+        const FJJReviewFinding* Stored = Find(Previous.Findings, Finding, KeyRank);
         if (Stored && !Stored->FirstSeenTake.IsEmpty())
         {
             return Stored->FirstSeenTake;
@@ -77,10 +98,19 @@ TArray<FJJReviewFinding> JJAnimReviewFindings::Group(const TArray<FJJReviewCheck
         {
             Key.Axis = Check.Message.Mid(7);
         }
-        FJJReviewFinding* Finding = Result.FindByPredicate([&](const FJJReviewFinding& Item)
+        FJJReviewFinding* Finding = nullptr;
+        if (Check.Check == TEXT("joint_range") || Check.Check == TEXT("body_speed"))
         {
-            return SameKey(Item, Key);
-        });
+            const int32 Details = Check.Message.Find(TEXT(" | "));
+            Key.Axis = Details == INDEX_NONE ? Check.Message : Check.Message.Left(Details);
+        }
+        if (Check.Check != TEXT("joint_range"))
+        {
+            Finding = Result.FindByPredicate([&](const FJJReviewFinding& Item)
+            {
+                return SameKey(Item, Key);
+            });
+        }
         if (!Finding)
         {
             Finding = &Result.Add_GetRef(MoveTemp(Key));
@@ -126,14 +156,15 @@ void JJAnimReviewFindings::Compare(TArray<FJJReviewFinding>& Current, const TArr
         {
             continue;
         }
-        const FJJReviewFinding* Prior = Find(*Previous, Finding);
+        const int32 KeyRank = Rank(Current, Finding);
+        const FJJReviewFinding* Prior = Find(*Previous, Finding, KeyRank);
         if (!Prior)
         {
             Finding.State = TEXT("new");
             continue;
         }
         Finding.PreviousMeasured = Prior->Measured;
-        Finding.FirstSeenTake = FirstSeen(Finding, *PreviousBundle);
+        Finding.FirstSeenTake = FirstSeen(Finding, *PreviousBundle, KeyRank);
         if (IsWorse(Finding.Measured, Prior->Measured, Finding.Unit))
         {
             Finding.State = TEXT("worse");
@@ -153,7 +184,8 @@ void JJAnimReviewFindings::Compare(TArray<FJJReviewFinding>& Current, const TArr
     }
     for (const FJJReviewFinding& Prior : *Previous)
     {
-        if (Find(Current, Prior))
+        // Report a vanished key once, with its strongest range.
+        if (Find(Current, Prior, 0) || Rank(*Previous, Prior) > 0)
         {
             continue;
         }
@@ -162,7 +194,7 @@ void JJAnimReviewFindings::Compare(TArray<FJJReviewFinding>& Current, const TArr
         Gone.PreviousMeasured = Prior.Measured;
         Gone.Measured = 0;
         Gone.RangeCount = 0;
-        Gone.FirstSeenTake = FirstSeen(Prior, *PreviousBundle);
+        Gone.FirstSeenTake = FirstSeen(Prior, *PreviousBundle, 0);
         for (const FJJReviewFinding& Source : Sources)
         {
             if (SameKey(Gone, Source))

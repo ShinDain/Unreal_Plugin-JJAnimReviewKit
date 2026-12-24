@@ -194,17 +194,19 @@ bool FJJAnimReviewR11LimbTest::RunTest(const FString& Parameters)
             FR11Arm& Arm = Frames.AddDefaulted_GetRef();
             Arm.Bend = Bend;
             Arm.Whole = FQuat(Axis.GetSafeNormal(), FMath::DegreesToRadians(Degrees * Index));
-            Arm.Roll = Roll * Index;
+            // One step between samples 1 and 2; a steady rotation is not a flip since R13.
+            Arm.Roll = Index >= 2 ? Roll : 0;
         }
         return JJAnimReviewChecks::Evaluate(R11Pose(Frames, Rate, LastInterval), Flip, Strong);
     };
     TestEqual(TEXT("A fast swing of the whole arm is not a flip"), R11Worst(Turn(50, FVector::ZAxisVector, 0, 40, 30, 1)), FString(TEXT("passed 0")));
-    TestEqual(TEXT("30 degrees about the arm"), R11Worst(Turn(0, FVector::ZAxisVector, 30, 40, 30, 1)), FString(TEXT("failed 30")));
-    TestEqual(TEXT("20 degrees about the arm"), R11Worst(Turn(0, FVector::ZAxisVector, 20, 40, 30, 1)), FString(TEXT("passed 0")));
-    TestEqual(TEXT("15 degrees at 60 fps count as 30"), R11Worst(Turn(0, FVector::ZAxisVector, 15, 40, 60, 1)), FString(TEXT("failed 30")));
+    TestEqual(TEXT("50 degrees about the arm"), R11Worst(Turn(0, FVector::ZAxisVector, 50, 40, 30, 1)), FString(TEXT("failed 50")));
+    TestEqual(TEXT("30 degrees about the arm warns"), R11Worst(Turn(0, FVector::ZAxisVector, 30, 40, 30, 1)), FString(TEXT("warning 30")));
+    TestEqual(TEXT("19 degrees about the arm"), R11Worst(Turn(0, FVector::ZAxisVector, 19, 40, 30, 1)), FString(TEXT("passed 0")));
+    TestEqual(TEXT("25 degrees at 60 fps count as 50"), R11Worst(Turn(0, FVector::ZAxisVector, 25, 40, 60, 1)), FString(TEXT("failed 50")));
     TestEqual(TEXT("Not bent enough"), R11Worst(Turn(0, FVector::ZAxisVector, 90, 19, 30, 1)), FString(TEXT("passed 0")));
-    const TArray<FJJReviewCheckResult> Short = Turn(0, FVector::ZAxisVector, 30, 40, 30, 0.3);
-    TestTrue(TEXT("A short last step is left out: ") + R11Rows(Short), !Short.IsEmpty() && FMath::IsNearlyEqual(Short.Last().Measured, 30, 0.1) && Short.Last().EndFrame == 2);
+    const TArray<FJJReviewCheckResult> Short = Turn(0, FVector::ZAxisVector, 50, 40, 30, 0.3);
+    TestTrue(TEXT("A short last step is left out: ") + R11Rows(Short), !Short.IsEmpty() && FMath::IsNearlyEqual(Short.Last().Measured, 50, 0.1) && Short.Last().EndFrame == 2);
     TestTrue(TEXT("Reported on the elbow at the later frame: ") + R11Rows(Short), !Short.IsEmpty() && Short[0].Bone == FName(TEXT("lowerarm_l")) && Short[0].StartFrame == 1 && Short[0].Unit == TEXT("deg"));
     return true;
 }
@@ -273,7 +275,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJJAnimReviewR11OrderTest, "JJAnimReviewKit.R11
 bool FJJAnimReviewR11OrderTest::RunTest(const FString& Parameters)
 {
     const FJJReviewProfileSettings Default;
-    TestEqual(TEXT("Ten checks"), Default.Checks.Num(), 10);
+    TestEqual(TEXT("Thirteen checks"), Default.Checks.Num(), 13);
     TestTrue(TEXT("Levels"), Default.Checks[TEXT("limb_direction")].Severity == TEXT("failed") && Default.Checks[TEXT("limb_flip")].Severity == TEXT("failed")
         && Default.Checks[TEXT("body_overlap")].Severity == TEXT("warning"));
 

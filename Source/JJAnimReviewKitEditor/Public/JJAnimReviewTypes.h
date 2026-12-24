@@ -243,7 +243,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewClipInfo
     GENERATED_BODY()
 
     UPROPERTY()
-    int32 SchemaVersion = 1;
+    int32 SchemaVersion = 2;
 
     UPROPERTY()
     FString Asset;
@@ -256,6 +256,9 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewClipInfo
 
     UPROPERTY()
     TArray<FJJReviewSkippedCheck> SkipChecks;
+
+    UPROPERTY()
+    FString JointStandard = TEXT("auto");
 };
 
 USTRUCT()
@@ -315,7 +318,7 @@ struct JJANIMREVIEWKITEDITOR_API FJJReviewBundle
     GENERATED_BODY()
 
     UPROPERTY()
-    int32 SchemaVersion = 4;
+    int32 SchemaVersion = 5;
 
     UPROPERTY()
     FString Asset;

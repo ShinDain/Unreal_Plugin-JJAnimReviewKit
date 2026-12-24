@@ -1,6 +1,8 @@
 #include "JJAnimReviewChecks.h"
+#include "JJAnimReviewBodySpeed.h"
 #include "JJAnimReviewModel.h"
 #include "JJAnimReviewFindings.h"
+#include "JJAnimReviewJointRange.h"
 
 namespace JJAnimReviewChecksPrivate
 {
@@ -23,7 +25,8 @@ namespace JJAnimReviewChecksPrivate
     {
         const int32 PreviousIndex = Check == TEXT("joint_limits") ? PreviousJointIndex : Results.Num() - 1;
         const bool bExactRange = Check == TEXT("pop") || Check == TEXT("pop_distance")
-            || Check == TEXT("root_discontinuity") || Check == TEXT("limb_flip");
+            || Check == TEXT("root_discontinuity") || Check == TEXT("limb_flip")
+            || Check == TEXT("joint_range") || Check == TEXT("body_speed");
         if (!bExactRange && Results.IsValidIndex(PreviousIndex))
         {
             FJJReviewCheckResult& Last = Results[PreviousIndex];
@@ -56,6 +59,167 @@ namespace JJAnimReviewChecksPrivate
         Result.Message = Message;
         return Results.Add(MoveTemp(Result));
     }
+
+    void ReportJointRange(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose, const FString& Key,
+        const FJJReviewCheckSettings& Setting, const JJAnimReviewJointRange::FJoint& Joint, bool bUpper)
+    {
+        constexpr double HoldSeconds = 1.0 / 30.0 - 0.0001;
+        const double WarningSlack = (Joint.bTightSlack ? 10.0 : 20.0) + Setting.Threshold;
+        const double FailureSlack = (Joint.bTightSlack ? 25.0 : 35.0) + Setting.Threshold;
+        const int32 Bound = bUpper ? Joint.Maximum : Joint.Minimum;
+        const double Sign = bUpper ? 1.0 : -1.0;
+        TArray<double> Excesses;
+        Excesses.Reserve(Joint.Angles.Num());
+        for (double Angle : Joint.Angles)
+        {
+            Excesses.Add((Angle - Bound) * Sign);
+        }
+
+        TArray<int32> MinimumCandidates;
+        for (int32 First = 0; First < Excesses.Num();)
+        {
+            if (Excesses[First] <= WarningSlack)
+            {
+                ++First;
+                continue;
+            }
+            int32 Last = First;
+            while (Last + 1 < Excesses.Num() && Excesses[Last + 1] > WarningSlack)
+            {
+                ++Last;
+            }
+
+            // For each start, extend to the earliest end that meets the hold time.
+            // A monotonic queue gives that window's minimum without rescanning.
+            MinimumCandidates.Reset();
+            int32 Head = 0;
+            int32 End = First - 1;
+            int32 Peak = INDEX_NONE;
+            double Best = 0.0;
+            for (int32 Start = First; Start <= Last; ++Start)
+            {
+                while (Head < MinimumCandidates.Num() && MinimumCandidates[Head] < Start)
+                {
+                    ++Head;
+                }
+                const double StartTime = Pose.Samples[Start].TimeSeconds;
+                while (End < Last && (End < Start || Pose.Samples[End].TimeSeconds - StartTime < HoldSeconds))
+                {
+                    ++End;
+                    while (Head < MinimumCandidates.Num() && Excesses[MinimumCandidates.Last()] >= Excesses[End])
+                    {
+                        MinimumCandidates.Pop(EAllowShrinking::No);
+                    }
+                    MinimumCandidates.Add(End);
+                }
+                if (Pose.Samples[End].TimeSeconds - StartTime < HoldSeconds)
+                {
+                    break;
+                }
+
+                const double Sustained = Excesses[MinimumCandidates[Head]];
+                if (Sustained > Best)
+                {
+                    Best = Sustained;
+                    Peak = Start;
+                }
+            }
+            if (Peak != INDEX_NONE)
+            {
+                const bool bBeyondFailure = Best > FailureSlack;
+                const FString Axis = JJAnimReviewJointRange::DescribeDirection(Joint, bUpper);
+                const FString Message = FString::Printf(TEXT("%s | 실제 %.3f도, 가장 심한 프레임 %df"),
+                    *Axis, Bound + Sign * Best, Pose.Samples[Peak].SourceFrame);
+                Add(Results, Key, bBeyondFailure ? Setting.Severity : TEXT("warning"), Joint.Bone,
+                    Pose.Samples[First].SourceFrame, Pose.Samples[Last].SourceFrame, Best,
+                    bBeyondFailure ? FailureSlack : WarningSlack, TEXT("deg"), Message);
+            }
+            First = Last + 1;
+        }
+    }
+
+    FString MeasureJointRangeOrSkip(const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context,
+        int32 Count, TArray<JJAnimReviewJointRange::FJoint>& Joints)
+    {
+        if (Context.JointStandard == TEXT("none"))
+        {
+            return TEXT("No joint standard selected");
+        }
+        if (Profile.ForwardYawOffset != 90.0)
+        {
+            return TEXT("Joint range requires ForwardYawOffset = 90 degrees");
+        }
+
+        return JJAnimReviewJointRange::Measure(Pose, Count, Context.JointStandard, Context.ReferencePose, Joints);
+    }
+
+    void EvaluateJointRange(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context,
+        const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
+    {
+        TArray<JJAnimReviewJointRange::FJoint> Joints;
+        const FString SkipReason = MeasureJointRangeOrSkip(Pose, Profile, Context, Count, Joints);
+        if (!SkipReason.IsEmpty())
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("deg"), SkipReason);
+            return;
+        }
+
+        for (const auto& Joint : Joints)
+        {
+            if (JJAnimReviewFindings::IsIgnoredBone(Joint.Bone, Profile.IgnoredBones))
+            {
+                continue;
+            }
+            if (Joint.LowDirection)
+            {
+                ReportJointRange(Results, Pose, Key, Setting, Joint, false);
+            }
+            ReportJointRange(Results, Pose, Key, Setting, Joint, true);
+        }
+    }
+
+    void EvaluateBodySpeed(TArray<FJJReviewCheckResult>& Results, const FJJReviewPoseData& Pose,
+        const FJJReviewProfileSettings& Profile, const FJJReviewCheckContext& Context,
+        const FString& Key, const FJJReviewCheckSettings& Setting, int32 Count)
+    {
+        TArray<JJAnimReviewJointRange::FJoint> ReferenceJoints;
+        const FString SkipReason = MeasureJointRangeOrSkip(Pose, Profile, Context, 0, ReferenceJoints);
+        if (!SkipReason.IsEmpty())
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("%"), SkipReason);
+            return;
+        }
+
+        const TArray<JJAnimReviewBodySpeed::FPeak> Peaks = JJAnimReviewBodySpeed::FindPeaks(Pose, Count, Context.JointStandard);
+        if (Peaks.IsEmpty())
+        {
+            Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Setting.Threshold, TEXT("%"),
+                TEXT("No sample window spans 1/15 second (with 0.0001 second tolerance)"));
+            return;
+        }
+
+        const double WarningThreshold = 150.0 + Setting.Threshold;
+        const double FailureThreshold = 200.0 + Setting.Threshold;
+        for (const JJAnimReviewBodySpeed::FPeak& Peak : Peaks)
+        {
+            const double Percent = Peak.Speed / Peak.Limit * 100.0;
+            if (Percent <= WarningThreshold || JJAnimReviewFindings::IsIgnoredBone(Peak.Bone, Profile.IgnoredBones))
+            {
+                continue;
+            }
+
+            const bool bBeyondFailure = Peak.bCanFail && Percent > FailureThreshold;
+            const int32 LimitDecimals = Peak.Limit == FMath::FloorToDouble(Peak.Limit) ? 0 : 1;
+            const FString Message = FString::Printf(TEXT("%s 속도(기준 %.*f%s) | 실제 %.*f%s"),
+                Peak.PartName, LimitDecimals, Peak.Limit, Peak.Unit, Peak.bLinear ? 1 : 0, Peak.Speed, Peak.Unit);
+            Add(Results, Key, bBeyondFailure ? Setting.Severity : TEXT("warning"), Peak.Bone,
+                Pose.Samples[Peak.StartSample].SourceFrame, Pose.Samples[Peak.EndSample].SourceFrame,
+                Percent, bBeyondFailure ? FailureThreshold : WarningThreshold, TEXT("%"), Message);
+        }
+    }
+
     double VectorAngle(const FVector& A, const FVector& B)
     {
         return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(A.GetSafeNormal() | B.GetSafeNormal(), -1.0, 1.0)));
@@ -434,10 +598,14 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
     FString Unused;
     FString Error;
     // Reuse the hash input validation, including finite transforms and topology.
+    const bool bNoSamples = Pose.Samples.IsEmpty();
     if (!JJAnimReviewModel::ComputeContentId(Pose, Unused, Error))
     {
         Add(Results, TEXT("input"), TEXT("failed"), NAME_None, 0, 0, 0, 0, TEXT(""), Error);
-        return Results;
+        if (!bNoSamples)
+        {
+            return Results;
+        }
     }
     const int32 Count = FMath::Min(Pose.Samples.Num(), 10000);
     if (Count < Pose.Samples.Num())
@@ -448,6 +616,13 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
     for (const TPair<FName, FJJReviewCheckSettings>& Entry : Profile.Checks)
     {
         const FString Key = Entry.Key.ToString();
+        // Preserve the input failure and still explain why body speed could not run.
+        const bool bBodySpeed = Key == TEXT("body_speed");
+        if (bNoSamples && !bBodySpeed)
+        {
+            continue;
+        }
+
         const double Limit = Entry.Value.Threshold;
         const int32 Before = Results.Num();
         auto Report = [&](FName Name, int32 First, int32 Last, double Value, const FString& Unit)
@@ -485,7 +660,8 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
             Add(Results, Key, TEXT("skipped"), NAME_None, 0, 0, 0, Limit, TEXT(""), TEXT("No configured socket pairs"));
             continue;
         }
-        if (!FMath::IsFinite(Limit) || Limit < 0 || Count < 2)
+        const bool bNeedsTwoSamples = Key != TEXT("joint_range") && !bBodySpeed;
+        if (!FMath::IsFinite(Limit) || Limit < 0 || (Count < 2 && bNeedsTwoSamples))
         {
             Warn(TEXT("Invalid threshold or fewer than two samples"));
             continue;
@@ -611,6 +787,14 @@ TArray<FJJReviewCheckResult> JJAnimReviewChecks::Evaluate(const FJJReviewPoseDat
         else if (Key == TEXT("body_overlap"))
         {
             EvaluateBodyOverlap(Results, Pose, Profile, Context, Key, Entry.Value, Count);
+        }
+        else if (Key == TEXT("joint_range"))
+        {
+            EvaluateJointRange(Results, Pose, Profile, Context, Key, Entry.Value, Count);
+        }
+        else if (bBodySpeed)
+        {
+            EvaluateBodySpeed(Results, Pose, Profile, Context, Key, Entry.Value, Count);
         }
         else if (Key == TEXT("joint_limits"))
         {

@@ -61,9 +61,9 @@
 | `pose.json` | 전체 포즈 샘플과 분석이 필요할 때. 일반 리뷰에서는 열 필요 없음 |
 | `sheet.png` | 여러 각도·프레임에서 동작의 인상을 판단할 때. GUI 캡처 성공 시에만 존재 |
 
-기본 위치는 `Saved/JJAnimReview/<에셋 이름>_<해시6>/take_<번호>/`다. 이름의 영숫자 외 문자는 `_`로 바꾸고 대소문자는 유지한다. 번호는 `take_1`, `take_2`, …, `take_12`처럼 0 채움 없이 증가한다. 이전 긴 폴더·`take_000001`은 읽거나 정리하지 않는다. review.json은 v4, pose.json은 v2다. 기존 v2·v3 리뷰는 읽을 수 있으며 다시 저장할 때만 v4로 바뀐다.
+기본 위치는 `Saved/JJAnimReview/<에셋 이름>_<해시6>/take_<번호>/`다. 이름의 영숫자 외 문자는 `_`로 바꾸고 대소문자는 유지한다. 번호는 `take_1`, `take_2`, …, `take_12`처럼 0 채움 없이 증가한다. 이전 긴 폴더·`take_000001`은 읽거나 정리하지 않는다. review.json은 v5, pose.json은 v2다. 기존 v2~v4 리뷰는 읽을 수 있으며 다시 저장할 때만 v5로 바뀐다.
 
-에셋 폴더의 `clip.json`은 원본 AnimSequence 목록, Loop(auto/loop/oneshot), 건너뛸 검사와 이유를 보존한다. 예를 들어 모캡을 편집한 클립이면 첫 검사에 `-Sources="/Game/Mocap/A.A,/Game/Mocap/B.B"`를 지정한다. `-Loop=oneshot`은 루프 검사를 생략하고 `-Skip="foot_sliding:매달린 자세"`는 해당 검사를 이유와 함께 생략한다. 자동 적용을 해제하려면 `-Sources=none`, `-Loop=auto`, `-Skip=none`을 준다. 인자를 생략하면 저장값을 유지한다. 자세한 설정은 [AI 사용 안내](../AI_USAGE.md)를 참고한다.
+에셋 폴더의 `clip.json` v2는 원본 AnimSequence 목록, Loop(auto/loop/oneshot), 건너뛸 검사와 이유, 관절 기준을 보존한다. v1 기록은 읽을 때 관절 기준을 `auto`로 채운다. 모캡을 편집한 클립이면 첫 검사에 `-Sources="/Game/Mocap/A.A,/Game/Mocap/B.B"`를 지정한다. `-Loop=oneshot`은 루프 검사를 생략하고 `-Skip="foot_sliding:매달린 자세"`는 해당 검사를 이유와 함께 생략한다. 원본·루프·검사 생략 설정을 초기화하려면 `-Sources=none`, `-Loop=auto`, `-Skip=none`을 쓴다. `-JointStandard=male`은 관절 가동 범위와 부위별 속도에 남성 기준을 적용한다. `-JointStandard=auto`는 프로필 기준으로 되돌리고 `-JointStandard=none`은 두 검사를 생략한다. 인자를 생략하면 저장값을 유지한다. 자세한 설정은 [AI 사용 안내](../AI_USAGE.md)를 참고한다.
 
 테이크는 포즈나 Notify 시작 시각이 바뀌면 증가한다. 커브 값·Notify 이름만 바꾸면 증가하지 않는다(평가 포즈가 바뀌면 증가). 에셋 이동·이름 변경은 새 폴더를 만든다. 해시 충돌·다른 에셋 경로가 발견되면 덮어쓰지 않고 오류를 낸다.
 
@@ -171,6 +171,8 @@
 | `pop` | 주변 움직임 대비 본 회전 튐 | 90deg |
 | `pop_distance` | 주변 움직임 대비 본 위치 튐 | 20cm (팔 40cm) |
 | `joint_limits` | PhysicsAsset 관절 한계의 근사 초과 | 여유 5deg |
+| `joint_range` | 목·허리·어깨·팔·손목·다리·발목의 관절·방향별 가동 범위 초과 | 추가 여유 0deg |
+| `body_speed` | 부위·좌우별 가장 빠른 1/15초 평균 속도 | 150% 경고, 200% 설정 등급, 추가 여유 0%p |
 | `root_discontinuity` | 주변 움직임 대비 루트 모션 위치 튐 | 10cm |
 | `loop_mismatch` | 루프의 시작·끝 포즈 차이 | 2cm |
 | `socket_drift` | 지정한 소켓·본 쌍 거리의 변화 | 2cm |
@@ -184,6 +186,10 @@
 
 pop·pop_distance·limb_flip은 임계값 절반 초과에서 경고하고 임계값 초과에서 설정된 등급을 사용한다. 주변보다 갑자기 크게 움직여 그대로 남거나 한 프레임만 튀었다 돌아오는 경우를 검사한다. 팔의 위치 튐 기준은 쇄골을 제외한 upperarm과 자손에 2배다. 의도적으로 빠른 공격 동작은 원본 지정이나 검사별 Skip 이유를 활용한다. `review.md`에서는 같은 부위·검사·등급에 해당하는 가까운 회전 또는 위치 튐을 대표 본과 `외 N개 본`으로 함께 표시한다.
 
+`joint_range`는 마네킹 본 이름과 +Y 정면을 기준으로 여성·남성·기계 가동 범위를 검사한다. 제공하는 UEFN 마네킹 설정은 여성 기준이다. 어깨는 뒤로 뻗는 방향만 본다. 기준 범위를 1/30초 이상 넘어설 때 구간별로 기록하며, 지적 줄은 범위를 넘은 각도와 `/` 뒤 허용 여유를 보여 준다. 필요한 본이 없거나 정면·기준 자세 조건을 만족하지 않으면 사유와 함께 생략한다.
+
+`body_speed`는 같은 기준을 사용하며 `241.0% / 200.0`은 선택 기준 속도의 241%로 움직여 적용 경계 200%를 넘었다는 뜻이다. 몸 이동·위로 뛰어오름·몸 전체 회전은 경고만 낸다. 의도된 빠르기는 `-Skip="body_speed:의도된 빠른 공격 연출"`로 기록할 수 있다.
+
 현재 툴바 실행에는 프로필 선택기가 없으므로, 프로필을 지정한 검사는 에디터 콘솔로 실행한다. 주석 탭과 연결하려면 Output 인자는 생략해 기본 경로를 쓴다.
 
 ```text
@@ -195,7 +201,7 @@ JJAnimReview.Sheet /Game/Anims/Walk.Walk /Game/Review/WalkProfile.WalkProfile
 
 ## 몽타주 경계 검사
 
-커맨드렛 -Asset에 AnimMontage 경로를 전달하거나 콘솔에서 `JJAnimReview.Create /Game/Anims/AM_Example.AM_Example`을 실행한다. -Profile과 -Output을 선택할 수 있다. 몽타주 검사에는 시트 및 원본·Loop·Skip·Notes 지정을 사용할 수 없다.
+커맨드렛 -Asset에 AnimMontage 경로를 전달하거나 콘솔에서 `JJAnimReview.Create /Game/Anims/AM_Example.AM_Example`을 실행한다. -Profile과 -Output을 선택할 수 있다. 몽타주 검사에는 시트 및 원본·Loop·JointStandard·Skip·Notes 지정을 사용할 수 없다.
 
 에셋 폴더의 montage.md에서 회전 15deg·위치 5cm 초과 튐, 0.02초 초과 빈 구간, 자동으로 이어지지 않는 섹션의 참고 경계, 비교할 수 없는 경계를 확인한다. 구성과 노티파이 시각별 클립 프레임도 포함한다. 결과는 매번 교체되며 몽타주에 쓰인 클립은 각각 별도 검사를 한다. 게임 코드의 섹션 점프·속도 변경, 블렌드 구간 및 코드의 위치 변경은 검사에 반영되지 않는다.
 
@@ -209,9 +215,9 @@ JJAnimReview.Sheet /Game/Anims/Walk.Walk /Game/Review/WalkProfile.WalkProfile
 & '<Engine>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' '<Project>/Example.uproject' -run=JJAnimReview -Asset=/Game/Anims/Walk.Walk -nullrhi -unattended -nosplash
 ```
 
-선택 인자는 `-Profile=<에셋 경로>`, `-Output=<하위 폴더>`, `-Sources="<원본 목록>"`, `-Loop=auto|loop|oneshot`, `-Skip="<검사:이유;검사:이유>"`, `-Notes="<JSON 파일 경로>"` 또는 `-Notes=none`이다. 종료 코드 **0**은 실행 완료·실패 없음(경고는 가능), **1**은 원본에 없거나 원본보다 나빠진 실패 또는 본 없는 실패 있음, **2**는 실행 오류다. 원본이 없으면 모든 실패를 반영한다. AI 확인 요청은 실패 판정에 영향을 주지 않는다. `-Sheet`를 주더라도 commandlet/nullrhi에서는 이미지를 만들지 않는다. 이미지가 필요하면 GUI에서 생성한다.
+선택 인자는 `-Profile=<에셋 경로>`, `-Output=<하위 폴더>`, `-Sources="<원본 목록>"`, `-Loop=auto|loop|oneshot`, `-JointStandard=auto|none|female|male|machine`, `-Skip="<검사:이유;검사:이유>"`, `-Notes="<JSON 파일 경로>"` 또는 `-Notes=none`이다. 종료 코드 **0**은 실행 완료·실패 없음(경고는 가능), **1**은 원본에 없거나 원본보다 나빠진 실패 또는 본 없는 실패 있음, **2**는 실행 오류다. 원본이 없으면 모든 실패를 반영한다. AI 확인 요청은 실패 판정에 영향을 주지 않는다. `-Sheet`를 주더라도 commandlet/nullrhi에서는 이미지를 만들지 않는다. 이미지가 필요하면 GUI에서 생성한다.
 
-여러 클립은 `-Asset` 대신 `-Assets="/Game/Anims/Walk.Walk,/Game/Anims/Run.Run"`을 사용한다. `-Profile`과 `-Output`만 함께 지정할 수 있고 클립별 원본·루프·끈 검사는 저장된 설정을 사용한다. 중복 경로나 빈 항목이 있으면 검사하지 않는다. 각 클립의 종료 코드와 전체 합계는 로그에서 확인하며 전체 종료 코드는 가장 큰 값이다.
+여러 클립은 `-Asset` 대신 `-Assets="/Game/Anims/Walk.Walk,/Game/Anims/Run.Run"`을 사용한다. `-Profile`과 `-Output`을 공통 지정하고, `-JointStandard`를 주면 모든 클립에 같은 기준을 저장한다. 클립별 원본·루프·끈 검사는 저장된 설정을 사용한다. 중복 경로나 빈 항목이 있으면 검사하지 않는다. 각 클립의 종료 코드와 전체 합계는 로그에서 확인하며 전체 종료 코드는 가장 큰 값이다.
 
 ## 8. 막혔을 때
 

@@ -17,6 +17,7 @@ struct FJJAnimReviewRequest
     bool bCapture = false;
     FJJReviewCaptureSettings Capture;
     TOptional<FString> Notes;
+    TOptional<FString> JointStandard;
 };
 
 struct FJJAnimReviewResponse
